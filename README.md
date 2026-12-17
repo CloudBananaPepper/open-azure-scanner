@@ -1,6 +1,6 @@
 # Open Azure Scanner
 
-A read-only CLI using the official Azure SDK for Python. It currently finds unattached managed disks and unassigned public IP addresses. It does not change resources or estimate savings; verify each resource and its actual billing before acting.
+A read-only scanner using the official Azure SDK for Python. It finds unattached managed disks, unassigned public IP addresses, and disk snapshots whose source disks no longer exist. It does not change resources or estimate savings; verify each resource and its actual billing before acting.
 
 ## Install
 
@@ -19,6 +19,16 @@ export AZURE_SUBSCRIPTION_ID="<subscription-id>"
 open-azure-scanner scan
 open-azure-scanner scan --output json > findings.json
 ```
+
+## API, scheduled scans, and finding history
+
+Run the local API service. It scans every `SCAN_INTERVAL_HOURS` (default 6), stores scan and finding history in SQLite, and keeps finding status updates across later scans.
+
+```bash
+open-azure-scanner serve --host 127.0.0.1 --port 8000
+```
+
+Endpoints: `GET /health`, `GET /status`, `POST /scan`, `GET /findings` (optional `status` and `resource_type` filters), `PUT /findings/{finding_key}/status` with `{"status":"fixed"}` (also `open`, `dismissed`, `in_progress`), `GET /summary`, and `GET /scans`. Set `SCANNER_DATABASE` to change the database path. Keep the service on localhost unless it is protected by an authenticated reverse proxy.
 
 Only list operations run. A disk or IP can be intentionally retained, and pricing varies by SKU and region. Findings are review prompts, not deletion instructions.
 

@@ -13,6 +13,10 @@ def build_parser():
     scan = commands.add_parser("scan", help="Run read-only inventory checks")
     scan.add_argument("--subscription-id", default=os.getenv("AZURE_SUBSCRIPTION_ID"), help="Azure subscription ID.")
     scan.add_argument("--output", choices=("table", "json"), default="table")
+    server = commands.add_parser("serve", help="Run the findings API and scheduled scans")
+    server.add_argument("--subscription-id", default=os.getenv("AZURE_SUBSCRIPTION_ID"))
+    server.add_argument("--host", default="127.0.0.1")
+    server.add_argument("--port", type=int, default=8000)
     return parser
 
 
@@ -29,6 +33,13 @@ def render_table(findings: list[dict[str, Any]]) -> None:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "serve":
+        if not args.subscription_id:
+            parser.error("Set AZURE_SUBSCRIPTION_ID or pass --subscription-id.")
+        from .scanner import run_scan
+        from .service import serve
+        serve(lambda: run_scan(args.subscription_id), host=args.host, port=args.port)
+        return 0
     if args.command != "scan":
         parser.print_help()
         return 0 if args.command is None else 2

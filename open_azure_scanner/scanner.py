@@ -34,6 +34,21 @@ def find_unassigned_public_ips(addresses: Iterable[Any]) -> list[dict[str, Any]]
     return findings
 
 
+def find_orphaned_snapshots(snapshots: Iterable[Any], disks: Iterable[Any]) -> list[dict[str, Any]]:
+    disk_ids = {str(getattr(disk, "id", "")).casefold() for disk in disks}
+    findings = []
+    for snapshot in snapshots:
+        source = getattr(getattr(snapshot, "creation_data", None), "source_resource_id", None)
+        if not source or str(source).casefold() in disk_ids:
+            continue
+        resource_id = getattr(snapshot, "id", None) or getattr(snapshot, "name", "unknown")
+        findings.append({"finding_key": f"azure:snapshot:{resource_id}", "provider": "azure", "resource_id": resource_id,
+            "resource_name": getattr(snapshot, "name", None) or resource_id, "resource_type": "DiskSnapshot",
+            "reason": "Snapshot source disk no longer exists.", "location": getattr(snapshot, "location", None),
+            "estimated_monthly_savings": None, "evidence": {"source_resource_id": source}})
+    return findings
+
+
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
@@ -50,8 +65,12 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if network_client is None:
             from azure.mgmt.network import NetworkManagementClient
             network_client = NetworkManagementClient(credential, subscription_id)
-    findings = find_unattached_disks(compute_client.disks.list())
+    disks = list(compute_client.disks.list())
+    findings = find_unattached_disks(disks)
     findings.extend(find_unassigned_public_ips(network_client.public_ip_addresses.list_all()))
+    snapshot_reader = getattr(getattr(compute_client, "snapshots", None), "list", None)
+    if snapshot_reader:
+        findings.extend(find_orphaned_snapshots(snapshot_reader(), disks))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
