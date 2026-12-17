@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "open-azure-scanner"
+version = "0.1.0"
+description = "Read-only Azure resource waste checks using the Azure SDK for Python."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["azure-identity>=1.17.0", "azure-mgmt-compute>=34.0.0", "azure-mgmt-network>=29.0.0"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.0"]
+
+[project.scripts]
+open-azure-scanner = "open_azure_scanner.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["open_azure_scanner*"]

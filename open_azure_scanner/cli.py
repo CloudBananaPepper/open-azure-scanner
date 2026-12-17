@@ -1,0 +1,51 @@
+"""Command-line interface for Open Azure Scanner."""
+import argparse
+import json
+import os
+import sys
+from typing import Any
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog="open-azure-scanner", description="Find potentially wasteful Azure resources.")
+    parser.add_argument("--version", action="version", version="open-azure-scanner 0.1.0")
+    commands = parser.add_subparsers(dest="command")
+    scan = commands.add_parser("scan", help="Run read-only inventory checks")
+    scan.add_argument("--subscription-id", default=os.getenv("AZURE_SUBSCRIPTION_ID"), help="Azure subscription ID.")
+    scan.add_argument("--output", choices=("table", "json"), default="table")
+    return parser
+
+
+def render_table(findings: list[dict[str, Any]]) -> None:
+    if not findings:
+        print("No potentially wasteful resources found.")
+        return
+    print(f"Open Azure Scanner — {len(findings)} finding(s)")
+    for item in findings:
+        print(f"- {item['resource_type']}: {item['resource_name']} — {item['reason']} [{item.get('location') or 'unknown location'}]")
+        print(f"  {item['resource_id']}")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.command != "scan":
+        parser.print_help()
+        return 0 if args.command is None else 2
+    if not args.subscription_id:
+        parser.error("Set AZURE_SUBSCRIPTION_ID or pass --subscription-id.")
+    try:
+        from .scanner import run_scan
+        findings = run_scan(args.subscription_id)
+    except Exception as exc:
+        print(f"Azure scan failed: {exc}", file=sys.stderr)
+        return 1
+    if args.output == "json":
+        print(json.dumps(findings, indent=2, default=str))
+    else:
+        render_table(findings)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
