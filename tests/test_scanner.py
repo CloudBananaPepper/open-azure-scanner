@@ -76,6 +76,16 @@ def test_run_scan_uses_subscription_scoped_readers():
     assert findings[0]["scanned_at"]
 
 
+def test_run_scan_includes_advisor_recommendations():
+    compute = SimpleNamespace(disks=SimpleNamespace(list=lambda: []))
+    network = SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: []))
+    advisor = SimpleNamespace(recommendations=SimpleNamespace(list=lambda **kwargs: [SimpleNamespace(
+        name="idle-vm", id="/subscriptions/sub/recommendations/idle-vm", category="Cost", resource_metadata=None,
+        extended_properties={}, short_description=SimpleNamespace(solution="Review VM"), description=None, recommendation_type_id="idle")]))
+    findings = run_scan("sub-123", compute_client=compute, network_client=network, advisor_client=advisor)
+    assert any(item["resource_type"] == "AdvisorRecommendation" for item in findings)
+
+
 def test_run_scan_requires_subscription():
     with pytest.raises(ValueError, match="AZURE_SUBSCRIPTION_ID"):
         run_scan("")
