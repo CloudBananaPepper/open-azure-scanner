@@ -32,6 +32,15 @@ Endpoints: `GET /health`, `GET /status`, `POST /scan`, `GET /findings` (optional
 
 Only list operations run. A disk or IP can be intentionally retained, and pricing varies by SKU and region. Findings are review prompts, not deletion instructions.
 
+## Docker
+
+```bash
+docker build -t open-azure-scanner .
+docker run --rm -p 8000:8000 -e AZURE_SUBSCRIPTION_ID="$AZURE_SUBSCRIPTION_ID" -v azure-scanner-data:/data open-azure-scanner
+```
+
+The image runs as a non-root user. Provide Azure managed or workload identity through the container platform. Protect the API with an authenticated proxy if exposing it beyond the host.
+
 ## Development
 
 ```bash
