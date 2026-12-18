@@ -3,7 +3,7 @@ import pytest
 from datetime import datetime, timedelta, timezone
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, run_scan)
+    find_unassociated_network_security_groups, find_cost_recommendations, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -55,6 +55,17 @@ def test_find_unassociated_security_groups_only():
     interfaces = [SimpleNamespace(network_security_group=SimpleNamespace(id="/nsg/used"), ip_configurations=[])]
     findings = find_unassociated_network_security_groups(groups, interfaces)
     assert [item["resource_name"] for item in findings] == ["free"]
+
+
+def test_find_cost_recommendations_include_estimated_monthly_savings():
+    recommendation = SimpleNamespace(name="rec-1", id="/recommendations/rec-1", category="Cost",
+        resource_metadata=SimpleNamespace(resource_id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"),
+        extended_properties={"annualSavingsAmount": "1200", "savingsCurrency": "USD"},
+        short_description=SimpleNamespace(solution="Right-size this VM"), description=None, recommendation_type_id="idle-vm")
+    finding = find_cost_recommendations([recommendation])[0]
+    assert finding["resource_type"] == "AdvisorRecommendation"
+    assert finding["estimated_monthly_savings"] == 100
+    assert finding["evidence"]["savings_currency"] == "USD"
 
 
 def test_run_scan_uses_subscription_scoped_readers():

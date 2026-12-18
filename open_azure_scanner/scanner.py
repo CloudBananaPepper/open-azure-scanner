@@ -105,8 +105,30 @@ def find_unassociated_network_security_groups(groups: Iterable[Any], interfaces:
     return findings
 
 
+def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, Any]]:
+    findings = []
+    for recommendation in recommendations:
+        metadata = getattr(recommendation, "extended_properties", None) or {}
+        resource_metadata = getattr(recommendation, "resource_metadata", None)
+        resource_id = getattr(resource_metadata, "resource_id", None) or getattr(recommendation, "id", None) or "subscription"
+        short_description = getattr(recommendation, "short_description", None)
+        reason = (getattr(short_description, "solution", None) or getattr(recommendation, "description", None)
+                  or getattr(recommendation, "label", None) or "Azure Advisor cost recommendation.")
+        try:
+            annual = float(metadata.get("annualSavingsAmount")) if metadata.get("annualSavingsAmount") is not None else None
+        except (TypeError, ValueError):
+            annual = None
+        recommendation_id = getattr(recommendation, "name", None) or getattr(recommendation, "recommendation_type_id", None) or resource_id
+        findings.append({"finding_key": f"azure:advisor:{recommendation_id}", "provider": "azure", "resource_id": resource_id,
+            "resource_name": resource_id.rsplit("/", 1)[-1], "resource_type": "AdvisorRecommendation",
+            "reason": reason, "location": None, "estimated_monthly_savings": annual / 12 if annual is not None else None,
+            "evidence": {"annual_savings": annual, "savings_currency": metadata.get("savingsCurrency"),
+                         "category": getattr(recommendation, "category", None), "recommendation_type_id": getattr(recommendation, "recommendation_type_id", None)}})
+    return findings
+
+
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
-             network_client: Any = None) -> list[dict[str, Any]]:
+             network_client: Any = None, advisor_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -121,6 +143,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if network_client is None:
             from azure.mgmt.network import NetworkManagementClient
             network_client = NetworkManagementClient(credential, subscription_id)
+        if advisor_client is None:
+            from azure.mgmt.advisor import AdvisorManagementClient
+            advisor_client = AdvisorManagementClient(credential, subscription_id)
     disks = list(compute_client.disks.list())
     findings = find_unattached_disks(disks)
     findings.extend(find_unassigned_public_ips(network_client.public_ip_addresses.list_all()))
@@ -136,6 +161,8 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         snapshots = list(snapshot_reader())
         findings.extend(find_orphaned_snapshots(snapshots, disks))
         findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
+    if advisor_client is not None:
+        findings.extend(find_cost_recommendations(advisor_client.recommendations.list(filter="Category eq 'Cost'")))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
