@@ -12,9 +12,11 @@ def build_parser():
     commands = parser.add_subparsers(dest="command")
     scan = commands.add_parser("scan", help="Run read-only inventory checks")
     scan.add_argument("--subscription-id", default=os.getenv("AZURE_SUBSCRIPTION_ID"), help="Azure subscription ID.")
+    scan.add_argument("--subscription-ids", default=os.getenv("AZURE_SUBSCRIPTION_IDS"), help="Comma-separated Azure subscription IDs.")
     scan.add_argument("--output", choices=("table", "json"), default="table")
     server = commands.add_parser("serve", help="Run the findings API and scheduled scans")
     server.add_argument("--subscription-id", default=os.getenv("AZURE_SUBSCRIPTION_ID"))
+    server.add_argument("--subscription-ids", default=os.getenv("AZURE_SUBSCRIPTION_IDS"))
     server.add_argument("--host", default="127.0.0.1")
     server.add_argument("--port", type=int, default=8000)
     return parser
@@ -39,20 +41,20 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "serve":
-        if not args.subscription_id:
-            parser.error("Set AZURE_SUBSCRIPTION_ID or pass --subscription-id.")
-        from .scanner import run_scan
+        if not args.subscription_id and not args.subscription_ids:
+            parser.error("Set AZURE_SUBSCRIPTION_ID(S) or pass --subscription-id(s).")
+        from .scanner import run_scans
         from .service import serve
-        serve(lambda: run_scan(args.subscription_id), host=args.host, port=args.port)
+        serve(lambda: run_scans(args.subscription_ids or args.subscription_id), host=args.host, port=args.port)
         return 0
     if args.command != "scan":
         parser.print_help()
         return 0 if args.command is None else 2
-    if not args.subscription_id:
-        parser.error("Set AZURE_SUBSCRIPTION_ID or pass --subscription-id.")
+    if not args.subscription_id and not args.subscription_ids:
+        parser.error("Set AZURE_SUBSCRIPTION_ID(S) or pass --subscription-id(s).")
     try:
-        from .scanner import run_scan
-        findings = run_scan(args.subscription_id)
+        from .scanner import run_scans
+        findings = run_scans(args.subscription_ids or args.subscription_id)
     except Exception as exc:
         print(f"Azure scan failed: {exc}", file=sys.stderr)
         return 1

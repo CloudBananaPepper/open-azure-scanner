@@ -20,12 +20,14 @@ open-azure-scanner scan
 open-azure-scanner scan --output json > findings.json
 ```
 
+Scan several subscriptions in one run with `open-azure-scanner scan --subscription-ids sub-a,sub-b`, or set `AZURE_SUBSCRIPTION_IDS`. Each finding records its subscription scope.
+
 ## API, scheduled scans, and finding history
 
 Run the local API service. It scans every `SCAN_INTERVAL_HOURS` (default 6), stores scan and finding history in SQLite, and keeps finding status updates across later scans. `SNAPSHOT_STALE_DAYS` sets the snapshot review threshold (default 90 days).
 
 ```bash
-open-azure-scanner serve --host 127.0.0.1 --port 8000
+open-azure-scanner serve --subscription-ids sub-a,sub-b --host 127.0.0.1 --port 8000
 ```
 
 Endpoints: `GET /health`, `GET /status`, `POST /scan`, `GET /findings` (optional `status` and `resource_type` filters), `PUT /findings/{finding_key}/status` with `{"status":"fixed"}` (also `open`, `dismissed`, `in_progress`), `GET /summary`, and `GET /scans`. Set `SCANNER_DATABASE` to change the database path. Keep the service on localhost unless it is protected by an authenticated reverse proxy.

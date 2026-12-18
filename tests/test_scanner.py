@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 import pytest
 from datetime import datetime, timedelta, timezone
+from open_azure_scanner import scanner
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
     find_unassociated_network_security_groups, find_cost_recommendations, run_scan)
@@ -89,3 +90,11 @@ def test_run_scan_includes_advisor_recommendations():
 def test_run_scan_requires_subscription():
     with pytest.raises(ValueError, match="AZURE_SUBSCRIPTION_ID"):
         run_scan("")
+
+
+def test_run_scans_runs_each_subscription_once(monkeypatch):
+    scanned = []
+    monkeypatch.setattr(scanner, "run_scan", lambda scope: scanned.append(scope) or [{"scope": {"subscription_id": scope}}])
+    results = scanner.run_scans("sub-a, sub-b,sub-a")
+    assert scanned == ["sub-a", "sub-b"]
+    assert len(results) == 2

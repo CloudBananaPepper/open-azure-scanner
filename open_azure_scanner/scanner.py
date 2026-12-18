@@ -168,3 +168,15 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         finding["scanned_at"] = scanned_at
         finding["scope"] = {"subscription_id": subscription_id}
     return findings
+
+
+def run_scans(subscription_ids: str | None = None) -> list[dict[str, Any]]:
+    """Run read-only scans for comma-separated subscriptions."""
+    raw = subscription_ids or os.getenv("AZURE_SUBSCRIPTION_IDS") or os.getenv("AZURE_SUBSCRIPTION_ID", "")
+    ids = list(dict.fromkeys(value.strip() for value in raw.split(",") if value.strip()))
+    if not ids:
+        raise ValueError("Set AZURE_SUBSCRIPTION_ID or AZURE_SUBSCRIPTION_IDS, or pass --subscription-id/--subscription-ids.")
+    findings = []
+    for subscription_id in ids:
+        findings.extend(run_scan(subscription_id))
+    return findings
