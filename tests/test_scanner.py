@@ -28,7 +28,8 @@ def test_find_unassigned_public_ips_only():
 def test_find_orphaned_snapshots_only():
     findings = find_orphaned_snapshots(
         [SimpleNamespace(id="/snapshot/old", name="old", creation_data=SimpleNamespace(source_resource_id="/disk/deleted")),
-         SimpleNamespace(id="/snapshot/current", name="current", creation_data=SimpleNamespace(source_resource_id="/disk/active"))],
+         SimpleNamespace(id="/snapshot/current", name="current", creation_data=SimpleNamespace(source_resource_id="/disk/active")),
+         SimpleNamespace(id="/snapshot/child", name="child", creation_data=SimpleNamespace(source_resource_id="/snapshot/current"))],
         [SimpleNamespace(id="/disk/active")],
     )
     assert [item["resource_name"] for item in findings] == ["old"]

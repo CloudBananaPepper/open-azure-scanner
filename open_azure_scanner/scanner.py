@@ -35,11 +35,13 @@ def find_unassigned_public_ips(addresses: Iterable[Any]) -> list[dict[str, Any]]
 
 
 def find_orphaned_snapshots(snapshots: Iterable[Any], disks: Iterable[Any]) -> list[dict[str, Any]]:
-    disk_ids = {str(getattr(disk, "id", "")).casefold() for disk in disks}
+    snapshot_list = list(snapshots)
+    source_ids = {str(getattr(disk, "id", "")).casefold() for disk in disks}
+    source_ids.update(str(getattr(snapshot, "id", "")).casefold() for snapshot in snapshot_list)
     findings = []
-    for snapshot in snapshots:
+    for snapshot in snapshot_list:
         source = getattr(getattr(snapshot, "creation_data", None), "source_resource_id", None)
-        if not source or str(source).casefold() in disk_ids:
+        if not source or str(source).casefold() in source_ids:
             continue
         resource_id = getattr(snapshot, "id", None) or getattr(snapshot, "name", "unknown")
         findings.append({"finding_key": f"azure:snapshot:{resource_id}", "provider": "azure", "resource_id": resource_id,
