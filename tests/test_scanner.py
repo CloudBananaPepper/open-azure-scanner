@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_cost_recommendations, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_cost_recommendations, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -70,6 +70,19 @@ def test_find_empty_paid_app_service_plans_excludes_free_shared_and_used_plans()
     assert [item["resource_name"] for item in findings] == ["paid"]
 
 
+def test_find_reservation_recommendations_normalize_lookback_savings():
+    recommendations = [SimpleNamespace(
+        id="/subscriptions/sub/recommendations/reservation-1", name="reservation-1", sku="Standard_DS1_v2",
+        location="eastus", properties=SimpleNamespace(net_savings=SimpleNamespace(value=7, currency="USD"),
+        look_back_period="Last7Days", recommended_quantity=2, term="P1Y", scope="Single",
+        resource_type="VirtualMachines"))]
+    finding = find_reservation_recommendations(recommendations)[0]
+    assert finding["resource_type"] == "ReservationRecommendation"
+    assert finding["estimated_monthly_savings"] == 30
+    assert finding["evidence"]["savings_currency"] == "USD"
+    assert finding["evidence"]["recommended_quantity"] == 2
+
+
 def test_find_cost_recommendations_include_estimated_monthly_savings():
     recommendation = SimpleNamespace(name="rec-1", id="/recommendations/rec-1", category="Cost",
         resource_metadata=SimpleNamespace(resource_id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"),
@@ -100,11 +113,21 @@ def test_run_scan_includes_advisor_recommendations():
                         properties=SimpleNamespace(number_of_sites=0),
                         sku=SimpleNamespace(name="P1v3", tier="PremiumV3")),
     ]))
+    reservation_query = {}
+    reservation = SimpleNamespace(id="/subscriptions/sub/recommendations/ri-1", name="ri-1", sku="Standard_DS1_v2",
+        location="eastus", properties=SimpleNamespace(net_savings=SimpleNamespace(value=30, currency="USD"),
+        look_back_period="Last30Days", recommended_quantity=1, term="P1Y", scope="Single",
+        resource_type="VirtualMachines"))
+    consumption = SimpleNamespace(reservation_recommendations=SimpleNamespace(
+        list=lambda **kwargs: reservation_query.update(kwargs) or [reservation]))
     findings = run_scan("sub-123", compute_client=compute, network_client=network,
-                        advisor_client=advisor, web_client=web)
+                        advisor_client=advisor, web_client=web, consumption_client=consumption)
     assert any(item["resource_type"] == "AdvisorRecommendation" for item in findings)
     plan_finding = next(item for item in findings if item["resource_type"] == "AppServicePlan")
     assert plan_finding["scope"] == {"subscription_id": "sub-123"}
+    assert reservation_query["resource_scope"] == "subscriptions/sub-123"
+    assert "Last30Days" in reservation_query["filter"]
+    assert any(item["resource_type"] == "ReservationRecommendation" for item in findings)
 
 
 def test_run_scan_keeps_findings_when_one_service_fails():

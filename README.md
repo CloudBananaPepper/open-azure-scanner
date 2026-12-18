@@ -1,6 +1,6 @@
 # Open Azure Scanner
 
-A read-only scanner using the official Azure SDK for Python and Azure Advisor. It finds paid App Service plans with no assigned apps, unattached managed disks and network interfaces, unassociated network security groups, unassigned public IP addresses, orphaned and old snapshots, and subscription-level Azure Advisor cost recommendations. Advisor estimates are shown as monthly savings when annual savings metadata is available. The scanner does not change resources; verify each finding before acting.
+A read-only scanner using the official Azure SDK for Python and Azure Advisor. It finds paid App Service plans with no assigned apps, unattached managed disks and network interfaces, unassociated network security groups, unassigned public IP addresses, orphaned and old snapshots, and subscription-level Azure Advisor cost recommendations, and subscription-scoped Azure reservation purchase recommendations. Advisor estimates are shown as monthly savings when annual savings metadata is available. The scanner does not change resources; verify each finding before acting.
 
 ## Install
 
@@ -12,7 +12,7 @@ pip install -e '.[dev]'
 
 ## Authenticate and scan
 
-Uses Azure Identity's `DefaultAzureCredential`. For local development use `az login`; in production use a managed identity, workload identity, or service principal through the standard credential chain. Grant read access to App Service plans, Compute, Network, and Azure Advisor recommendations in the target subscription.
+Uses Azure Identity's `DefaultAzureCredential`. For local development use `az login`; in production use a managed identity, workload identity, or service principal through the standard credential chain. Grant read access to App Service plans, Compute, Network, Azure Advisor recommendations, and Consumption reservation recommendations in the target subscription.
 
 ```bash
 export AZURE_SUBSCRIPTION_ID="<subscription-id>"

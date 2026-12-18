@@ -143,6 +143,39 @@ def find_empty_paid_app_service_plans(plans: Iterable[Any]) -> list[dict[str, An
     return findings
 
 
+def find_reservation_recommendations(recommendations: Iterable[Any]) -> list[dict[str, Any]]:
+    findings = []
+    lookback_days = {"Last7Days": 7, "Last30Days": 30, "Last60Days": 60}
+    for recommendation in recommendations:
+        props = getattr(recommendation, "properties", None) or {}
+        def get(key, default=None):
+            return props.get(key, default) if isinstance(props, dict) else getattr(props, key, default)
+        raw_savings = get("net_savings")
+        if isinstance(raw_savings, dict):
+            savings, currency = raw_savings.get("value"), raw_savings.get("currency")
+        else:
+            savings, currency = getattr(raw_savings, "value", raw_savings), getattr(raw_savings, "currency", None)
+        try:
+            savings = float(savings) if savings is not None else None
+        except (TypeError, ValueError):
+            savings = None
+        period = get("look_back_period", "Last30Days")
+        days = lookback_days.get(str(period), 30)
+        monthly = savings * 30 / days if savings is not None else None
+        resource_id = getattr(recommendation, "id", None) or getattr(recommendation, "name", None) or "unknown"
+        sku = getattr(recommendation, "sku", None) or get("sku_name") or "unknown SKU"
+        term = get("term")
+        findings.append({"finding_key": f"azure:reservation-recommendation:{resource_id}", "provider": "azure",
+            "resource_id": resource_id, "resource_name": str(sku), "resource_type": "ReservationRecommendation",
+            "reason": f"Azure recommends a {term or 'term-unspecified'} reservation for {sku}.",
+            "location": getattr(recommendation, "location", None),
+            "estimated_monthly_savings": round(monthly, 2) if monthly is not None else None,
+            "evidence": {"net_savings_over_lookback": savings, "savings_currency": currency,
+                         "look_back_period": period, "look_back_days": days, "recommended_quantity": get("recommended_quantity"),
+                         "term": term, "scope": get("scope"), "resource_type": get("resource_type"), "sku": str(sku)}})
+    return findings
+
+
 def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, Any]]:
     findings = []
     for recommendation in recommendations:
@@ -166,7 +199,8 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
-             network_client: Any = None, advisor_client: Any = None, web_client: Any = None) -> list[dict[str, Any]]:
+             network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
+             consumption_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -187,6 +221,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if web_client is None:
             from azure.mgmt.web import WebSiteManagementClient
             web_client = WebSiteManagementClient(credential, subscription_id)
+        if consumption_client is None:
+            from azure.mgmt.consumption import ConsumptionManagementClient
+            consumption_client = ConsumptionManagementClient(credential, subscription_id)
     errors = []
     findings = []
     try:
@@ -225,6 +262,11 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
     if advisor_client is not None:
         _collect(findings, errors, "Azure Advisor cost recommendations",
                  lambda: find_cost_recommendations(advisor_client.recommendations.list(filter="Category eq 'Cost'")))
+    if consumption_client is not None:
+        _collect(findings, errors, "Azure reservation recommendations",
+                 lambda: find_reservation_recommendations(consumption_client.reservation_recommendations.list(
+                     resource_scope=f"subscriptions/{subscription_id}",
+                     filter="properties/scope eq 'Single' AND properties/lookBackPeriod eq 'Last30Days'")))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
