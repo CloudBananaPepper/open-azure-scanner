@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_cost_recommendations, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_budgets, find_cost_recommendations, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -83,6 +83,19 @@ def test_find_reservation_recommendations_normalize_lookback_savings():
     assert finding["evidence"]["recommended_quantity"] == 2
 
 
+def test_find_budgets_reports_amount_and_enabled_thresholds():
+    budget = SimpleNamespace(id="/subscriptions/sub/budgets/monthly", name="monthly",
+        properties=SimpleNamespace(amount=500, time_grain="Monthly", category="Cost",
+        current_spend=SimpleNamespace(amount=125, unit="USD"),
+        notifications={"half": SimpleNamespace(enabled=True, threshold=50),
+                       "disabled": SimpleNamespace(enabled=False, threshold=90)}))
+    finding = find_budgets([budget])[0]
+    assert finding["resource_type"] == "CostBudget"
+    assert finding["evidence"]["amount"] == 500
+    assert finding["evidence"]["current_spend_currency"] == "USD"
+    assert finding["evidence"]["alert_thresholds_percent"] == [50]
+
+
 def test_find_cost_recommendations_include_estimated_monthly_savings():
     recommendation = SimpleNamespace(name="rec-1", id="/recommendations/rec-1", category="Cost",
         resource_metadata=SimpleNamespace(resource_id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"),
@@ -118,8 +131,12 @@ def test_run_scan_includes_advisor_recommendations():
         location="eastus", properties=SimpleNamespace(net_savings=SimpleNamespace(value=30, currency="USD"),
         look_back_period="Last30Days", recommended_quantity=1, term="P1Y", scope="Single",
         resource_type="VirtualMachines"))
+    budget_query = {}
+    budget = SimpleNamespace(id="/subscriptions/sub/budgets/monthly", name="monthly",
+        properties=SimpleNamespace(amount=500, time_grain="Monthly", current_spend=None, notifications={}))
     consumption = SimpleNamespace(reservation_recommendations=SimpleNamespace(
-        list=lambda **kwargs: reservation_query.update(kwargs) or [reservation]))
+        list=lambda **kwargs: reservation_query.update(kwargs) or [reservation]),
+        budgets=SimpleNamespace(list=lambda **kwargs: budget_query.update(kwargs) or [budget]))
     findings = run_scan("sub-123", compute_client=compute, network_client=network,
                         advisor_client=advisor, web_client=web, consumption_client=consumption)
     assert any(item["resource_type"] == "AdvisorRecommendation" for item in findings)
@@ -128,6 +145,8 @@ def test_run_scan_includes_advisor_recommendations():
     assert reservation_query["resource_scope"] == "subscriptions/sub-123"
     assert "Last30Days" in reservation_query["filter"]
     assert any(item["resource_type"] == "ReservationRecommendation" for item in findings)
+    assert budget_query["scope"] == "subscriptions/sub-123"
+    assert any(item["resource_type"] == "CostBudget" for item in findings)
 
 
 def test_run_scan_keeps_findings_when_one_service_fails():

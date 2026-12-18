@@ -143,6 +143,28 @@ def find_empty_paid_app_service_plans(plans: Iterable[Any]) -> list[dict[str, An
     return findings
 
 
+def find_budgets(budgets: Iterable[Any]) -> list[dict[str, Any]]:
+    findings = []
+    for budget in budgets:
+        props = getattr(budget, "properties", None) or budget
+        def get(key, default=None):
+            return props.get(key, default) if isinstance(props, dict) else getattr(props, key, default)
+        budget_id = getattr(budget, "id", None) or getattr(budget, "name", None) or "unknown"
+        notifications = get("notifications", {}) or {}
+        values = notifications.values() if isinstance(notifications, dict) else notifications
+        thresholds = [getattr(n, "threshold", None) for n in values if getattr(n, "enabled", True)]
+        current_spend = get("current_spend")
+        findings.append({"finding_key": f"azure:budget:{budget_id}", "provider": "azure",
+            "resource_id": budget_id, "resource_name": getattr(budget, "name", None) or budget_id,
+            "resource_type": "CostBudget", "reason": "Configured Azure cost budget and alert thresholds.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"amount": get("amount"), "time_grain": get("time_grain"), "category": get("category"),
+                "current_spend": getattr(current_spend, "amount", None),
+                "current_spend_currency": getattr(current_spend, "unit", None),
+                "alert_thresholds_percent": sorted(x for x in thresholds if x is not None)}})
+    return findings
+
+
 def find_reservation_recommendations(recommendations: Iterable[Any]) -> list[dict[str, Any]]:
     findings = []
     lookback_days = {"Last7Days": 7, "Last30Days": 30, "Last60Days": 60}
@@ -267,6 +289,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
                  lambda: find_reservation_recommendations(consumption_client.reservation_recommendations.list(
                      resource_scope=f"subscriptions/{subscription_id}",
                      filter="properties/scope eq 'Single' AND properties/lookBackPeriod eq 'Last30Days'")))
+        if getattr(consumption_client, "budgets", None) is not None:
+            _collect(findings, errors, "Azure cost budgets",
+                     lambda: find_budgets(consumption_client.budgets.list(scope=f"subscriptions/{subscription_id}")))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
