@@ -95,8 +95,16 @@ def test_run_scan_includes_advisor_recommendations():
     advisor = SimpleNamespace(recommendations=SimpleNamespace(list=lambda **kwargs: [SimpleNamespace(
         name="idle-vm", id="/subscriptions/sub/recommendations/idle-vm", category="Cost", resource_metadata=None,
         extended_properties={}, short_description=SimpleNamespace(solution="Review VM"), description=None, recommendation_type_id="idle")]))
-    findings = run_scan("sub-123", compute_client=compute, network_client=network, advisor_client=advisor)
+    web = SimpleNamespace(app_service_plans=SimpleNamespace(list=lambda: [
+        SimpleNamespace(id="/subscriptions/sub/plans/empty", name="empty", location="eastus",
+                        properties=SimpleNamespace(number_of_sites=0),
+                        sku=SimpleNamespace(name="P1v3", tier="PremiumV3")),
+    ]))
+    findings = run_scan("sub-123", compute_client=compute, network_client=network,
+                        advisor_client=advisor, web_client=web)
     assert any(item["resource_type"] == "AdvisorRecommendation" for item in findings)
+    plan_finding = next(item for item in findings if item["resource_type"] == "AppServicePlan")
+    assert plan_finding["scope"] == {"subscription_id": "sub-123"}
 
 
 def test_run_scan_requires_subscription():
