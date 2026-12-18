@@ -107,6 +107,25 @@ def find_unassociated_network_security_groups(groups: Iterable[Any], interfaces:
     return findings
 
 
+def find_empty_paid_app_service_plans(plans: Iterable[Any]) -> list[dict[str, Any]]:
+    findings = []
+    for plan in plans:
+        properties = getattr(plan, "properties", None)
+        sites = getattr(properties, "number_of_sites", getattr(plan, "number_of_sites", None))
+        sku = getattr(plan, "sku", None)
+        tier = str(getattr(sku, "tier", "") or "").casefold()
+        name = str(getattr(sku, "name", "") or "").casefold()
+        if sites != 0 or tier in {"free", "shared"} or name.startswith(("f1", "d1")):
+            continue
+        resource_id = getattr(plan, "id", None) or getattr(plan, "name", "unknown")
+        findings.append({"finding_key": f"azure:app-service-plan:{resource_id}", "provider": "azure", "resource_id": resource_id,
+            "resource_name": getattr(plan, "name", None) or resource_id, "resource_type": "AppServicePlan",
+            "reason": "Paid App Service plan has no apps assigned.", "location": getattr(plan, "location", None),
+            "estimated_monthly_savings": None, "evidence": {"number_of_sites": sites,
+            "sku_name": getattr(sku, "name", None), "sku_tier": getattr(sku, "tier", None)}})
+    return findings
+
+
 def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, Any]]:
     findings = []
     for recommendation in recommendations:
@@ -130,7 +149,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
-             network_client: Any = None, advisor_client: Any = None) -> list[dict[str, Any]]:
+             network_client: Any = None, advisor_client: Any = None, web_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -148,6 +167,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if advisor_client is None:
             from azure.mgmt.advisor import AdvisorManagementClient
             advisor_client = AdvisorManagementClient(credential, subscription_id)
+        if web_client is None:
+            from azure.mgmt.web import WebSiteManagementClient
+            web_client = WebSiteManagementClient(credential, subscription_id)
     disks = list(compute_client.disks.list())
     findings = find_unattached_disks(disks)
     findings.extend(find_unassigned_public_ips(network_client.public_ip_addresses.list_all()))
@@ -163,6 +185,10 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         snapshots = list(snapshot_reader())
         findings.extend(find_orphaned_snapshots(snapshots, disks))
         findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
+    if web_client is not None:
+        plans = getattr(getattr(web_client, "app_service_plans", None), "list", None)
+        if plans:
+            findings.extend(find_empty_paid_app_service_plans(plans()))
     if advisor_client is not None:
         findings.extend(find_cost_recommendations(advisor_client.recommendations.list(filter="Category eq 'Cost'")))
     scanned_at = datetime.now(timezone.utc).isoformat()

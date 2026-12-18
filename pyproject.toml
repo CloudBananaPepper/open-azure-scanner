@@ -9,7 +9,7 @@ description = "Read-only Azure resource waste checks using the Azure SDK for Pyt
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
-dependencies = ["azure-identity>=1.17.0", "azure-mgmt-advisor>=9.0.0", "azure-mgmt-compute>=34.0.0", "azure-mgmt-network>=29.0.0"]
+dependencies = ["azure-identity>=1.17.0", "azure-mgmt-advisor>=9.0.0", "azure-mgmt-compute>=34.0.0", "azure-mgmt-network>=29.0.0", "azure-mgmt-web>=7.0.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

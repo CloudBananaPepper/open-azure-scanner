@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_cost_recommendations, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_cost_recommendations, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -57,6 +57,17 @@ def test_find_unassociated_security_groups_only():
     interfaces = [SimpleNamespace(network_security_group=SimpleNamespace(id="/nsg/used"), ip_configurations=[])]
     findings = find_unassociated_network_security_groups(groups, interfaces)
     assert [item["resource_name"] for item in findings] == ["free"]
+
+
+def test_find_empty_paid_app_service_plans_excludes_free_shared_and_used_plans():
+    findings = find_empty_paid_app_service_plans([
+        SimpleNamespace(id="/plans/paid", name="paid", properties=SimpleNamespace(number_of_sites=0), sku=SimpleNamespace(name="P1v3", tier="PremiumV3")),
+        SimpleNamespace(id="/plans/free", name="free", properties=SimpleNamespace(number_of_sites=0), sku=SimpleNamespace(name="F1", tier="Free")),
+        SimpleNamespace(id="/plans/shared", name="shared", properties=SimpleNamespace(number_of_sites=0), sku=SimpleNamespace(name="D1", tier="Shared")),
+        SimpleNamespace(id="/plans/used", name="used", properties=SimpleNamespace(number_of_sites=1), sku=SimpleNamespace(name="P1v3", tier="PremiumV3")),
+        SimpleNamespace(id="/plans/unknown", name="unknown", properties=SimpleNamespace(number_of_sites=None), sku=SimpleNamespace(name="P1v3", tier="PremiumV3")),
+    ])
+    assert [item["resource_name"] for item in findings] == ["paid"]
 
 
 def test_find_cost_recommendations_include_estimated_monthly_savings():
