@@ -5,6 +5,23 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable
 
 
+
+class ScanFindings(list):
+    """Findings from a scan, including non-fatal service errors."""
+
+    def __init__(self, values=(), *, errors=None):
+        super().__init__(values)
+        self.errors = list(errors or [])
+
+
+def _collect(findings, errors, label, operation):
+    try:
+        findings.extend(operation())
+        return True
+    except Exception as exc:
+        errors.append(f"{label}: {exc}")
+        return False
+
 def find_unattached_disks(disks: Iterable[Any]) -> list[dict[str, Any]]:
     findings = []
     for disk in disks:
@@ -170,32 +187,49 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if web_client is None:
             from azure.mgmt.web import WebSiteManagementClient
             web_client = WebSiteManagementClient(credential, subscription_id)
-    disks = list(compute_client.disks.list())
-    findings = find_unattached_disks(disks)
-    findings.extend(find_unassigned_public_ips(network_client.public_ip_addresses.list_all()))
+    errors = []
+    findings = []
+    try:
+        disks = list(compute_client.disks.list())
+        findings.extend(find_unattached_disks(disks))
+    except Exception as exc:
+        disks = []
+        errors.append(f"Managed disks: {exc}")
+    _collect(findings, errors, "Public IP addresses",
+             lambda: find_unassigned_public_ips(network_client.public_ip_addresses.list_all()))
     interface_reader = getattr(getattr(network_client, "network_interfaces", None), "list_all", None)
+    interfaces = None
     if interface_reader:
-        interfaces = list(interface_reader())
-        findings.extend(find_unattached_network_interfaces(interfaces))
-        group_reader = getattr(getattr(network_client, "network_security_groups", None), "list_all", None)
-        if group_reader:
-            findings.extend(find_unassociated_network_security_groups(group_reader(), interfaces))
+        try:
+            interfaces = list(interface_reader())
+            findings.extend(find_unattached_network_interfaces(interfaces))
+        except Exception as exc:
+            errors.append(f"Network interfaces: {exc}")
+    group_reader = getattr(getattr(network_client, "network_security_groups", None), "list_all", None)
+    if group_reader and interfaces is not None:
+        _collect(findings, errors, "Network security groups",
+                 lambda: find_unassociated_network_security_groups(group_reader(), interfaces))
     snapshot_reader = getattr(getattr(compute_client, "snapshots", None), "list", None)
     if snapshot_reader:
-        snapshots = list(snapshot_reader())
-        findings.extend(find_orphaned_snapshots(snapshots, disks))
-        findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
+        try:
+            snapshots = list(snapshot_reader())
+            findings.extend(find_orphaned_snapshots(snapshots, disks))
+            findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
+        except Exception as exc:
+            errors.append(f"Disk snapshots: {exc}")
     if web_client is not None:
         plans = getattr(getattr(web_client, "app_service_plans", None), "list", None)
         if plans:
-            findings.extend(find_empty_paid_app_service_plans(plans()))
+            _collect(findings, errors, "App Service plans",
+                     lambda: find_empty_paid_app_service_plans(plans()))
     if advisor_client is not None:
-        findings.extend(find_cost_recommendations(advisor_client.recommendations.list(filter="Category eq 'Cost'")))
+        _collect(findings, errors, "Azure Advisor cost recommendations",
+                 lambda: find_cost_recommendations(advisor_client.recommendations.list(filter="Category eq 'Cost'")))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
         finding["scope"] = {"subscription_id": subscription_id}
-    return findings
+    return ScanFindings(findings, errors=errors)
 
 
 def run_scans(subscription_ids: str | None = None) -> list[dict[str, Any]]:
@@ -205,6 +239,9 @@ def run_scans(subscription_ids: str | None = None) -> list[dict[str, Any]]:
     if not ids:
         raise ValueError("Set AZURE_SUBSCRIPTION_ID or AZURE_SUBSCRIPTION_IDS, or pass --subscription-id/--subscription-ids.")
     findings = []
+    errors = []
     for subscription_id in ids:
-        findings.extend(run_scan(subscription_id))
-    return findings
+        result = run_scan(subscription_id)
+        findings.extend(result)
+        errors.extend(f"{subscription_id}: {error}" for error in getattr(result, "errors", []))
+    return ScanFindings(findings, errors=errors)

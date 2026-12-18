@@ -107,6 +107,18 @@ def test_run_scan_includes_advisor_recommendations():
     assert plan_finding["scope"] == {"subscription_id": "sub-123"}
 
 
+def test_run_scan_keeps_findings_when_one_service_fails():
+    compute = SimpleNamespace(disks=SimpleNamespace(list=lambda: []))
+    network = SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: [
+        SimpleNamespace(id="/ips/free", name="free", ip_configuration=None, location="eastus")
+    ]))
+    web = SimpleNamespace(app_service_plans=SimpleNamespace(
+        list=lambda: (_ for _ in ()).throw(RuntimeError("permission denied"))))
+    findings = run_scan("sub-123", compute_client=compute, network_client=network, web_client=web)
+    assert any(item["resource_type"] == "PublicIPAddress" for item in findings)
+    assert findings.errors == ["App Service plans: permission denied"]
+
+
 def test_run_scan_requires_subscription():
     with pytest.raises(ValueError, match="AZURE_SUBSCRIPTION_ID"):
         run_scan("")
