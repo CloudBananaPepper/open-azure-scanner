@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 import pytest
 from datetime import datetime, timedelta, timezone
-from open_azure_scanner import scanner
+from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
     find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_cost_recommendations, run_scan)
@@ -117,6 +117,14 @@ def test_run_scan_keeps_findings_when_one_service_fails():
     findings = run_scan("sub-123", compute_client=compute, network_client=network, web_client=web)
     assert any(item["resource_type"] == "PublicIPAddress" for item in findings)
     assert findings.errors == ["App Service plans: permission denied"]
+
+
+def test_cli_reports_partial_scan_errors(monkeypatch, capsys):
+    monkeypatch.setattr(scanner, "run_scans", lambda _scope: scanner.ScanFindings(
+        [], errors=["one service denied access"]))
+    assert cli.main(["scan", "--subscription-id", "sub-test"]) == 1
+    captured = capsys.readouterr()
+    assert "Scan warning: one service denied access" in captured.err
 
 
 def test_run_scan_requires_subscription():
