@@ -1,7 +1,7 @@
 """Read-only Azure resource inventory checks."""
 from __future__ import annotations
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable
 
 
@@ -49,6 +49,62 @@ def find_orphaned_snapshots(snapshots: Iterable[Any], disks: Iterable[Any]) -> l
     return findings
 
 
+def find_stale_snapshots(snapshots: Iterable[Any], *, older_than_days: int = 90, now: datetime | None = None) -> list[dict[str, Any]]:
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=older_than_days)
+    findings = []
+    for snapshot in snapshots:
+        created = getattr(snapshot, "time_created", None)
+        if not isinstance(created, datetime):
+            continue
+        if created.tzinfo is None:
+            created = created.replace(tzinfo=timezone.utc)
+        if created > cutoff:
+            continue
+        resource_id = getattr(snapshot, "id", None) or getattr(snapshot, "name", "unknown")
+        findings.append({"finding_key": f"azure:stale-snapshot:{resource_id}", "provider": "azure", "resource_id": resource_id,
+            "resource_name": getattr(snapshot, "name", None) or resource_id, "resource_type": "DiskSnapshot",
+            "reason": f"Snapshot is at least {older_than_days} days old; confirm its retention requirement.",
+            "location": getattr(snapshot, "location", None), "estimated_monthly_savings": None,
+            "evidence": {"time_created": created.isoformat(), "age_days": (cutoff - created).days + older_than_days}})
+    return findings
+
+
+def find_unattached_network_interfaces(interfaces: Iterable[Any]) -> list[dict[str, Any]]:
+    findings = []
+    for interface in interfaces:
+        if getattr(interface, "virtual_machine", None) is not None:
+            continue
+        resource_id = getattr(interface, "id", None) or getattr(interface, "name", "unknown")
+        findings.append({"finding_key": f"azure:network-interface:{resource_id}", "provider": "azure", "resource_id": resource_id,
+            "resource_name": getattr(interface, "name", None) or resource_id, "resource_type": "NetworkInterface",
+            "reason": "Network interface is not attached to a virtual machine.", "location": getattr(interface, "location", None),
+            "estimated_monthly_savings": None, "evidence": {"ip_configurations": len(getattr(interface, "ip_configurations", None) or [])}})
+    return findings
+
+
+def find_unassociated_network_security_groups(groups: Iterable[Any], interfaces: Iterable[Any]) -> list[dict[str, Any]]:
+    attached = set()
+    for interface in interfaces:
+        group = getattr(interface, "network_security_group", None)
+        if getattr(group, "id", None):
+            attached.add(group.id.casefold())
+        for config in getattr(interface, "ip_configurations", None) or []:
+            subnet_group = getattr(getattr(config, "subnet", None), "network_security_group", None)
+            if getattr(subnet_group, "id", None):
+                attached.add(subnet_group.id.casefold())
+    findings = []
+    for group in groups:
+        resource_id = getattr(group, "id", None) or getattr(group, "name", "unknown")
+        if resource_id.casefold() in attached or getattr(group, "network_interfaces", None) or getattr(group, "subnets", None):
+            continue
+        findings.append({"finding_key": f"azure:network-security-group:{resource_id}", "provider": "azure", "resource_id": resource_id,
+            "resource_name": getattr(group, "name", None) or resource_id, "resource_type": "NetworkSecurityGroup",
+            "reason": "Network security group is not associated with a network interface or subnet.",
+            "location": getattr(group, "location", None), "estimated_monthly_savings": None,
+            "evidence": {"security_rules": len(getattr(group, "security_rules", None) or [])}})
+    return findings
+
+
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
@@ -68,9 +124,18 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
     disks = list(compute_client.disks.list())
     findings = find_unattached_disks(disks)
     findings.extend(find_unassigned_public_ips(network_client.public_ip_addresses.list_all()))
+    interface_reader = getattr(getattr(network_client, "network_interfaces", None), "list_all", None)
+    if interface_reader:
+        interfaces = list(interface_reader())
+        findings.extend(find_unattached_network_interfaces(interfaces))
+        group_reader = getattr(getattr(network_client, "network_security_groups", None), "list_all", None)
+        if group_reader:
+            findings.extend(find_unassociated_network_security_groups(group_reader(), interfaces))
     snapshot_reader = getattr(getattr(compute_client, "snapshots", None), "list", None)
     if snapshot_reader:
-        findings.extend(find_orphaned_snapshots(snapshot_reader(), disks))
+        snapshots = list(snapshot_reader())
+        findings.extend(find_orphaned_snapshots(snapshots, disks))
+        findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at

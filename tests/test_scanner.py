@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 import pytest
-from open_azure_scanner.scanner import find_orphaned_snapshots, find_unassigned_public_ips, find_unattached_disks, run_scan
+from datetime import datetime, timedelta, timezone
+from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
+    find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
+    find_unassociated_network_security_groups, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -28,6 +31,30 @@ def test_find_orphaned_snapshots_only():
         [SimpleNamespace(id="/disk/active")],
     )
     assert [item["resource_name"] for item in findings] == ["old"]
+
+
+def test_find_stale_snapshots_uses_age_threshold():
+    now = datetime.now(timezone.utc)
+    findings = find_stale_snapshots([
+        SimpleNamespace(id="/snapshot/old", name="old", time_created=now - timedelta(days=100)),
+        SimpleNamespace(id="/snapshot/new", name="new", time_created=now - timedelta(days=20)),
+    ], older_than_days=90, now=now)
+    assert [item["resource_name"] for item in findings] == ["old"]
+
+
+def test_find_unattached_network_interfaces_only():
+    findings = find_unattached_network_interfaces([
+        SimpleNamespace(id="/nic/free", name="free", virtual_machine=None, ip_configurations=[]),
+        SimpleNamespace(id="/nic/used", name="used", virtual_machine=object(), ip_configurations=[]),
+    ])
+    assert [item["resource_name"] for item in findings] == ["free"]
+
+
+def test_find_unassociated_security_groups_only():
+    groups = [SimpleNamespace(id="/nsg/used", name="used"), SimpleNamespace(id="/nsg/free", name="free")]
+    interfaces = [SimpleNamespace(network_security_group=SimpleNamespace(id="/nsg/used"), ip_configurations=[])]
+    findings = find_unassociated_network_security_groups(groups, interfaces)
+    assert [item["resource_name"] for item in findings] == ["free"]
 
 
 def test_run_scan_uses_subscription_scoped_readers():
