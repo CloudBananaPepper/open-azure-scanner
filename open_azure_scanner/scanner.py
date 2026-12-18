@@ -241,7 +241,11 @@ def run_scans(subscription_ids: str | None = None) -> list[dict[str, Any]]:
     findings = []
     errors = []
     for subscription_id in ids:
-        result = run_scan(subscription_id)
+        try:
+            result = run_scan(subscription_id)
+        except Exception as exc:
+            errors.append(f"{subscription_id}: {exc}")
+            continue
         findings.extend(result)
         errors.extend(f"{subscription_id}: {error}" for error in getattr(result, "errors", []))
     return ScanFindings(findings, errors=errors)

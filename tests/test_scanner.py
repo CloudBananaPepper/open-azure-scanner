@@ -124,6 +124,22 @@ def test_run_scan_requires_subscription():
         run_scan("")
 
 
+def test_run_scans_continues_after_one_scope_fails(monkeypatch):
+    scanned = []
+
+    def fake_run_scan(scope):
+        scanned.append(scope)
+        if scope == "scope-a":
+            raise RuntimeError("not authorized")
+        return [{"scope": {"subscription_id": scope}}]
+
+    monkeypatch.setattr(scanner, "run_scan", fake_run_scan)
+    results = scanner.run_scans("scope-a,scope-b")
+    assert scanned == ["scope-a", "scope-b"]
+    assert len(results) == 1
+    assert results.errors == ["scope-a: not authorized"]
+
+
 def test_run_scans_runs_each_subscription_once(monkeypatch):
     scanned = []
     monkeypatch.setattr(scanner, "run_scan", lambda scope: scanned.append(scope) or [{"scope": {"subscription_id": scope}}])
