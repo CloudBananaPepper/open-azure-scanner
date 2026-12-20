@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_budgets, find_cost_recommendations, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_budgets, find_service_costs, find_cost_recommendations, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -81,6 +81,42 @@ def test_find_reservation_recommendations_normalize_lookback_savings():
     assert finding["estimated_monthly_savings"] == 30
     assert finding["evidence"]["savings_currency"] == "USD"
     assert finding["evidence"]["recommended_quantity"] == 2
+
+
+def test_find_service_costs_reads_service_currency_and_cost_columns():
+    result = SimpleNamespace(columns=[SimpleNamespace(name="ServiceName"), SimpleNamespace(name="Currency"),
+                                      SimpleNamespace(name="totalCost")],
+                             rows=[["Virtual Machines", "USD", 42.5]])
+    finding = find_service_costs(result, "sub-1")[0]
+    assert finding["resource_type"] == "ServiceCost"
+    assert finding["resource_name"] == "Virtual Machines"
+    assert finding["evidence"] == {"cost": 42.5, "currency": "USD", "period": "TheLastMonth"}
+
+
+def test_run_scan_queries_cost_management_by_service(monkeypatch):
+    import sys
+    from types import ModuleType
+    models = ModuleType("azure.mgmt.costmanagement.models")
+    models.QueryAggregation = lambda **kwargs: SimpleNamespace(**kwargs)
+    models.QueryDataset = lambda **kwargs: SimpleNamespace(**kwargs)
+    models.QueryDefinition = lambda **kwargs: SimpleNamespace(**kwargs)
+    models.QueryGrouping = lambda **kwargs: SimpleNamespace(**kwargs)
+    for name in ("azure", "azure.mgmt", "azure.mgmt.costmanagement"):
+        package = ModuleType(name)
+        package.__path__ = []
+        monkeypatch.setitem(sys.modules, name, package)
+    monkeypatch.setitem(sys.modules, "azure.mgmt.costmanagement.models", models)
+    query = {}
+    result = SimpleNamespace(columns=[SimpleNamespace(name="ServiceName"), SimpleNamespace(name="Currency"),
+                                      SimpleNamespace(name="totalCost")],
+                             rows=[["Storage", "USD", 15]])
+    client = SimpleNamespace(query=SimpleNamespace(usage=lambda **kwargs: query.update(kwargs) or result))
+    findings = run_scan("sub-1", compute_client=SimpleNamespace(disks=SimpleNamespace(list=lambda: [])),
+                        network_client=SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: [])),
+                        cost_client=client)
+    assert query["scope"] == "/subscriptions/sub-1"
+    assert query["parameters"].timeframe == "TheLastMonth"
+    assert any(item["resource_type"] == "ServiceCost" for item in findings)
 
 
 def test_find_budgets_reports_amount_and_enabled_thresholds():

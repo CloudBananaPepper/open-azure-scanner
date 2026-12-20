@@ -143,6 +143,28 @@ def find_empty_paid_app_service_plans(plans: Iterable[Any]) -> list[dict[str, An
     return findings
 
 
+def find_service_costs(result: Any, subscription_id: str) -> list[dict[str, Any]]:
+    columns = getattr(result, "columns", None) or []
+    names = [getattr(column, "name", None) if not isinstance(column, dict) else column.get("name") for column in columns]
+    indexes = {name: index for index, name in enumerate(names) if name}
+    rows = getattr(result, "rows", None) or []
+    findings = []
+    for row in rows:
+        service_index = indexes.get("ServiceName", 0)
+        cost_index = indexes.get("totalCost", len(row) - 1)
+        currency_index = indexes.get("Currency")
+        service = row[service_index] if service_index < len(row) else "Unknown"
+        cost = row[cost_index] if cost_index < len(row) else None
+        currency = row[currency_index] if currency_index is not None and currency_index < len(row) else None
+        resource_id = f"subscriptions/{subscription_id}/services/{service}"
+        findings.append({"finding_key": f"azure:service-cost:{subscription_id}:{service}:{currency or 'unknown'}",
+            "provider": "azure", "resource_id": resource_id, "resource_name": str(service),
+            "resource_type": "ServiceCost", "reason": "Actual cost by Azure service for the last completed billing month.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"cost": cost, "currency": currency, "period": "TheLastMonth"}})
+    return findings
+
+
 def find_budgets(budgets: Iterable[Any]) -> list[dict[str, Any]]:
     findings = []
     for budget in budgets:
@@ -222,7 +244,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -246,8 +268,21 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if consumption_client is None:
             from azure.mgmt.consumption import ConsumptionManagementClient
             consumption_client = ConsumptionManagementClient(credential, subscription_id)
+        if cost_client is None:
+            from azure.mgmt.costmanagement import CostManagementClient
+            cost_client = CostManagementClient(credential)
     errors = []
     findings = []
+    if cost_client is not None:
+        def query_service_costs():
+            from azure.mgmt.costmanagement.models import QueryAggregation, QueryDataset, QueryDefinition, QueryGrouping
+            query = QueryDefinition(type="ActualCost", timeframe="TheLastMonth", dataset=QueryDataset(
+                granularity="None", aggregation={"totalCost": QueryAggregation(name="PreTaxCost", function="Sum")},
+                grouping=[QueryGrouping(type="Dimension", name="ServiceName"),
+                          QueryGrouping(type="Dimension", name="Currency")]))
+            return find_service_costs(cost_client.query.usage(
+                scope=f"/subscriptions/{subscription_id}", parameters=query), subscription_id)
+        _collect(findings, errors, "Azure cost by service", query_service_costs)
     try:
         disks = list(compute_client.disks.list())
         findings.extend(find_unattached_disks(disks))
