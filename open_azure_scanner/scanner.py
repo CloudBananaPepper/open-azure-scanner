@@ -1,6 +1,7 @@
 """Read-only Azure resource inventory checks."""
 from __future__ import annotations
 import os
+import re
 from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable
 
@@ -246,6 +247,40 @@ def find_budgets(budgets: Iterable[Any]) -> list[dict[str, Any]]:
     return findings
 
 
+def find_reservation_utilization(summaries, subscription_id, period_start, period_end):
+    groups = {}
+    for summary in summaries:
+        props = getattr(summary, "properties", None) or summary
+        get = props.get if isinstance(props, dict) else lambda key: getattr(props, key, None)
+        rid = get("reservation_id") or getattr(summary, "id", None) or "unknown"
+        reserved = float(get("reserved_hours") or 0)
+        used = float(get("used_hours") or 0)
+        utilization = get("avg_utilization_percentage")
+        if utilization is None:
+            utilization = get("utilized_percentage")
+        if utilization is None:
+            utilization = used / reserved * 100 if reserved else 0
+        group = groups.setdefault(rid, {"values": [], "reserved": 0.0, "used": 0.0,
+            "sku": get("sku_name") or "Azure reservation", "order": get("reservation_order_id")})
+        group["values"].append(float(utilization or 0))
+        group["reserved"] += reserved
+        group["used"] += used
+    findings = []
+    for rid, group in groups.items():
+        avg = sum(group["values"]) / len(group["values"])
+        findings.append({"finding_key": f"azure:commitment-utilization:{subscription_id}:{rid}:{period_end}",
+            "provider": "azure", "resource_id": str(rid), "resource_name": str(group["sku"]),
+            "resource_type": "CommitmentUtilization",
+            "reason": f"Reservation utilization averaged {avg:.1f}% over the reported daily summaries.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"commitment_type": "Reservation", "reservation_order_id": group["order"],
+                "average_utilization_percent": round(avg, 2), "minimum_daily_utilization_percent": round(min(group["values"]), 2),
+                "maximum_daily_utilization_percent": round(max(group["values"]), 2),
+                "used_hours": round(group["used"], 2), "reserved_hours": round(group["reserved"], 2),
+                "period_start": period_start, "period_end": period_end}})
+    return findings
+
+
 def find_reservation_recommendations(recommendations: Iterable[Any]) -> list[dict[str, Any]]:
     findings = []
     lookback_days = {"Last7Days": 7, "Last30Days": 30, "Last60Days": 60}
@@ -408,6 +443,19 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         _collect(findings, errors, "Azure Advisor cost recommendations",
                  lambda: find_cost_recommendations(advisor_client.recommendations.list(filter="Category eq 'Cost'")))
     if consumption_client is not None:
+        summaries = getattr(consumption_client, "reservations_summaries", None)
+        billing_scope = os.getenv("AZURE_RESERVATION_BILLING_SCOPE", "").strip()
+        if summaries is not None and billing_scope:
+            def query_reservation_utilization():
+                if not re.fullmatch(r"/?providers/Microsoft\.Billing/billingAccounts/[A-Za-z0-9:-]+(?:/billingProfiles/[A-Za-z0-9_-]+)?", billing_scope):
+                    raise ValueError("AZURE_RESERVATION_BILLING_SCOPE must be a Microsoft.Billing account or billing profile scope.")
+                today = datetime.now(timezone.utc).date()
+                end = today - timedelta(days=1)
+                start = end - timedelta(days=6)
+                date_filter = f"properties/usageDate ge {start.isoformat()} AND properties/usageDate le {end.isoformat()}"
+                values = summaries.list(resource_scope=billing_scope, grain="daily", filter=date_filter)
+                return find_reservation_utilization(values, subscription_id, start.isoformat(), end.isoformat())
+            _collect(findings, errors, "Azure reservation utilization", query_reservation_utilization)
         _collect(findings, errors, "Azure reservation recommendations",
                  lambda: find_reservation_recommendations(consumption_client.reservation_recommendations.list(
                      resource_scope=f"subscriptions/{subscription_id}",

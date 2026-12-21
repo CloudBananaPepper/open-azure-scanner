@@ -192,7 +192,7 @@ def test_run_scan_uses_subscription_scoped_readers():
     assert findings[0]["scanned_at"]
 
 
-def test_run_scan_includes_advisor_recommendations():
+def test_run_scan_includes_advisor_recommendations(monkeypatch):
     compute = SimpleNamespace(disks=SimpleNamespace(list=lambda: []))
     network = SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: []))
     advisor = SimpleNamespace(recommendations=SimpleNamespace(list=lambda **kwargs: [SimpleNamespace(
@@ -211,8 +211,13 @@ def test_run_scan_includes_advisor_recommendations():
     budget_query = {}
     budget = SimpleNamespace(id="/subscriptions/sub/budgets/monthly", name="monthly",
         properties=SimpleNamespace(amount=500, time_grain="Monthly", current_spend=None, notifications={}))
+    monkeypatch.setenv("AZURE_RESERVATION_BILLING_SCOPE", "providers/Microsoft.Billing/billingAccounts/ABC")
+    utilization_query = {}
+    summary = SimpleNamespace(properties=SimpleNamespace(reservation_id="reservation-1", reservation_order_id="order-1",
+        sku_name="Standard_DS1_v2", avg_utilization_percentage=75, reserved_hours=168, used_hours=126))
     consumption = SimpleNamespace(reservation_recommendations=SimpleNamespace(
         list=lambda **kwargs: reservation_query.update(kwargs) or [reservation]),
+        reservations_summaries=SimpleNamespace(list=lambda **kwargs: utilization_query.update(kwargs) or [summary]),
         budgets=SimpleNamespace(list=lambda **kwargs: budget_query.update(kwargs) or [budget]))
     findings = run_scan("sub-123", compute_client=compute, network_client=network,
                         advisor_client=advisor, web_client=web, consumption_client=consumption)
@@ -221,6 +226,11 @@ def test_run_scan_includes_advisor_recommendations():
     assert plan_finding["scope"] == {"subscription_id": "sub-123"}
     assert reservation_query["resource_scope"] == "subscriptions/sub-123"
     assert "Last30Days" in reservation_query["filter"]
+    assert utilization_query["resource_scope"] == "providers/Microsoft.Billing/billingAccounts/ABC"
+    assert utilization_query["grain"] == "daily"
+    assert "usageDate ge" in utilization_query["filter"]
+    utilization = next(item for item in findings if item["resource_type"] == "CommitmentUtilization")
+    assert utilization["evidence"]["average_utilization_percent"] == 75
     assert any(item["resource_type"] == "ReservationRecommendation" for item in findings)
     assert budget_query["scope"] == "subscriptions/sub-123"
     assert any(item["resource_type"] == "CostBudget" for item in findings)

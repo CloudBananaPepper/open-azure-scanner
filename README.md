@@ -1,6 +1,6 @@
 # Open Azure Scanner
 
-A read-only scanner using the official Azure SDK for Python and Azure Advisor. It finds paid App Service plans with no assigned apps, unattached managed disks and network interfaces, unassociated network security groups, unassigned public IP addresses, orphaned and old snapshots, Azure Advisor cost recommendations, subscription-scoped reservation purchase recommendations, and configured subscription cost budgets, Actual Cost grouped by service for the last completed billing month, a current-month forecast from Azure Cost Management, and daily cost anomaly findings when yesterday's service cost exceeds twice the prior four same-weekday average by more than 10 currency units. Advisor estimates are shown as monthly savings when annual savings metadata is available. The scanner does not change resources; verify each finding before acting.
+A read-only scanner using the official Azure SDK for Python and Azure Advisor. It finds paid App Service plans with no assigned apps, unattached managed disks and network interfaces, unassociated network security groups, unassigned public IP addresses, orphaned and old snapshots, Azure Advisor cost recommendations, subscription-scoped reservation purchase recommendations, and configured subscription cost budgets, Actual Cost grouped by service for the last completed billing month, a current-month forecast from Azure Cost Management, daily cost anomaly findings when yesterday's service cost exceeds twice the prior four same-weekday average by more than 10 currency units, and seven-day Azure reservation utilization from a configured billing scope. Advisor estimates are shown as monthly savings when annual savings metadata is available. The scanner does not change resources; verify each finding before acting.
 
 ## Install
 
@@ -12,7 +12,7 @@ pip install -e '.[dev]'
 
 ## Authenticate and scan
 
-Uses Azure Identity's `DefaultAzureCredential`. For local development use `az login`; in production use a managed identity, workload identity, or service principal through the standard credential chain. Grant read access to App Service plans, Compute, Network, Azure Advisor recommendations, Consumption reservation recommendations, subscription budgets, and Cost Management Query access at subscription scope.
+Uses Azure Identity's `DefaultAzureCredential`. For local development use `az login`; in production use a managed identity, workload identity, or service principal through the standard credential chain. Grant read access to App Service plans, Compute, Network, Azure Advisor recommendations, Consumption reservation recommendations, subscription budgets, and Cost Management Query access at subscription scope. To include reservation utilization, set `AZURE_RESERVATION_BILLING_SCOPE` to a billing account or billing profile scope (for example, `providers/Microsoft.Billing/billingAccounts/12345`). Grant `Microsoft.Consumption/reservationSummaries/read` at that billing scope.
 
 ```bash
 export AZURE_SUBSCRIPTION_ID="<subscription-id>"
