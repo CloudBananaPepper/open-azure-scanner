@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -155,8 +155,16 @@ def test_run_scan_queries_cost_management_by_service(monkeypatch):
         avg_utilization_percentage=70, min_utilization_percentage=50, max_utilization_percentage=90))
     benefits = SimpleNamespace(list_by_billing_profile_id=lambda *args, **kwargs:
         benefit_query.update({"args": args, **kwargs}) or [benefit_summary])
+    recommendation_calls = []
+    recommendation = {"id": "/recommendations/sp-1", "properties": {
+        "recommendationDetails": {"commitmentAmount": 0.16, "savingsAmount": 21.4,
+            "averageUtilizationPercentage": 75, "savingsPercentage": 9.8},
+        "armSkuName": "Compute_Savings_Plan", "lookBackPeriod": "Last30Days", "currencyCode": "USD"}}
+    benefit_recommendations = SimpleNamespace(list=lambda **kwargs:
+        recommendation_calls.append(kwargs) or [recommendation])
     client = SimpleNamespace(query=SimpleNamespace(usage=usage),
-        forecast=SimpleNamespace(usage=lambda **kwargs: forecast), benefit_utilization_summaries=benefits)
+        forecast=SimpleNamespace(usage=lambda **kwargs: forecast), benefit_utilization_summaries=benefits,
+        benefit_recommendations=benefit_recommendations)
     monkeypatch.setenv("AZURE_RESERVATION_BILLING_SCOPE",
         "providers/Microsoft.Billing/billingAccounts/ABC/billingProfiles/PROFILE1")
     findings = run_scan("sub-1", compute_client=SimpleNamespace(disks=SimpleNamespace(list=lambda: [])),
@@ -173,6 +181,13 @@ def test_run_scan_queries_cost_management_by_service(monkeypatch):
     savings_plan = next(item for item in findings
         if item["resource_type"] == "CommitmentUtilization" and item["evidence"]["commitment_type"] == "SavingsPlan")
     assert savings_plan["evidence"]["average_utilization_percent"] == 70
+    purchase = next(item for item in findings if item["resource_type"] == "SavingsPlanRecommendation")
+    assert purchase["evidence"]["commitment_amount"] == 0.16
+    assert purchase["evidence"]["estimated_savings_amount"] == 21.4
+    assert len(recommendation_calls) == 2
+    assert all(call["billing_scope"].endswith("/billingProfiles/PROFILE1") for call in recommendation_calls)
+    assert any("P1Y" in call["filter"] for call in recommendation_calls)
+    assert any("P3Y" in call["filter"] for call in recommendation_calls)
 
 
 def test_find_budgets_reports_amount_and_enabled_thresholds():

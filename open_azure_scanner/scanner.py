@@ -306,6 +306,35 @@ def find_savings_plan_utilization(summaries, subscription_id, period_start, peri
     return findings
 
 
+def find_savings_plan_recommendations(recommendations, subscription_id, billing_scope, term):
+    findings = []
+    for item in recommendations:
+        def get(obj, snake, camel):
+            return obj.get(snake, obj.get(camel)) if isinstance(obj, dict) else getattr(obj, snake, None)
+        props = get(item, "properties", "properties") or item
+        detail = get(props, "recommendation_details", "recommendationDetails") or {}
+        name = get(item, "name", "name") or get(item, "id", "id") or "unknown"
+        amount = get(detail, "commitment_amount", "commitmentAmount")
+        savings = get(detail, "savings_amount", "savingsAmount")
+        util = get(detail, "average_utilization_percentage", "averageUtilizationPercentage")
+        findings.append({"finding_key": f"azure:savings-plan-recommendation:{name}:{term}",
+            "provider": "azure", "resource_id": get(item, "id", "id") or name,
+            "resource_name": get(props, "arm_sku_name", "armSkuName") or "Azure Savings Plan",
+            "resource_type": "SavingsPlanRecommendation",
+            "reason": f"Azure recommends a {term} Savings Plan with an hourly commitment of {amount}.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"term": get(props, "term", "term") or term,
+                "lookback_period": get(props, "look_back_period", "lookBackPeriod") or "Last30Days",
+                "commitment_amount": float(amount) if amount is not None else None,
+                "commitment_granularity": get(props, "commitment_granularity", "commitmentGranularity"),
+                "estimated_savings_amount": float(savings) if savings is not None else None,
+                "savings_percentage": get(detail, "savings_percentage", "savingsPercentage"),
+                "average_utilization_percentage": float(util) if util is not None else None,
+                "currency": get(props, "currency_code", "currencyCode"), "billing_scope": billing_scope},
+            "scope": {"subscription_id": subscription_id}})
+    return findings
+
+
 def find_reservation_recommendations(recommendations: Iterable[Any]) -> list[dict[str, Any]]:
     findings = []
     lookback_days = {"Last7Days": 7, "Last30Days": 30, "Last60Days": 60}
@@ -452,6 +481,20 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
                         match.group(1), grain_parameter="Daily", filter=date_filter)
                 return find_savings_plan_utilization(values, subscription_id, start.isoformat(), end.isoformat())
             _collect(findings, errors, "Azure Savings Plan utilization", query_savings_plan_utilization)
+        recommendations = getattr(cost_client, "benefit_recommendations", None)
+        billing_scope = os.getenv("AZURE_RESERVATION_BILLING_SCOPE", "").strip()
+        if billing_scope and recommendations is not None:
+            def query_savings_plan_recommendations(term):
+                scope = billing_scope.lstrip("/")
+                if not re.fullmatch(r"providers/Microsoft\.Billing/billingAccounts/[A-Za-z0-9:-]+(?:/billingProfiles/[A-Za-z0-9_-]+)?", scope):
+                    raise ValueError("AZURE_RESERVATION_BILLING_SCOPE must be a Microsoft.Billing account or billing profile scope.")
+                values = recommendations.list(billing_scope="/" + scope,
+                    filter=f"properties/lookBackPeriod eq 'Last30Days' AND properties/term eq '{term}'",
+                    expand="properties/allRecommendationDetails")
+                return find_savings_plan_recommendations(values, subscription_id, "/" + scope, term)
+            for term in ("P1Y", "P3Y"):
+                _collect(findings, errors, f"Azure Savings Plan recommendations ({term})",
+                    lambda term=term: query_savings_plan_recommendations(term))
     try:
         disks = list(compute_client.disks.list())
         findings.extend(find_unattached_disks(disks))
