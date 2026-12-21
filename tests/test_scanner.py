@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_budgets, find_service_costs, find_cost_recommendations, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_recommendations, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -92,6 +92,17 @@ def test_find_service_costs_reads_service_currency_and_cost_columns():
     assert finding["resource_name"] == "Virtual Machines"
     assert finding["evidence"] == {"cost": 42.5, "currency": "USD", "period": "TheLastMonth"}
 
+
+
+def test_find_cost_forecasts_splits_actual_and_forecast_costs():
+    result = SimpleNamespace(columns=[SimpleNamespace(name="PreTaxCost"), SimpleNamespace(name="UsageDate"),
+        SimpleNamespace(name="CostStatus"), SimpleNamespace(name="Currency")],
+        rows=[[40, "2026-12-01", "Actual", "USD"], [60, "2026-12-31", "Forecast", "USD"]])
+    finding = find_cost_forecasts(result, "sub-1", "2026-12-01", "2026-12-31")[0]
+    assert finding["resource_type"] == "CostForecast"
+    assert finding["evidence"]["actual_cost_to_date"] == 40
+    assert finding["evidence"]["forecast_cost"] == 60
+    assert finding["evidence"]["projected_month_total"] == 100
 
 def test_run_scan_queries_cost_management_by_service(monkeypatch):
     import sys

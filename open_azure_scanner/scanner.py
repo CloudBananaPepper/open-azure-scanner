@@ -143,6 +143,33 @@ def find_empty_paid_app_service_plans(plans: Iterable[Any]) -> list[dict[str, An
     return findings
 
 
+def find_cost_forecasts(result: Any, subscription_id: str, start_date: str, end_date: str) -> list[dict[str, Any]]:
+    columns = getattr(result, "columns", None) or []
+    names = [getattr(column, "name", None) if not isinstance(column, dict) else column.get("name") for column in columns]
+    indexes = {name: index for index, name in enumerate(names) if name}
+    values = {}
+    for row in getattr(result, "rows", None) or []:
+        cost = float(row[indexes.get("PreTaxCost", 0)] or 0)
+        status = str(row[indexes.get("CostStatus", 2)] or "Forecast").casefold()
+        currency_index = indexes.get("Currency")
+        currency = row[currency_index] if currency_index is not None and currency_index < len(row) else "unknown"
+        bucket = values.setdefault(currency, {"forecast": 0.0, "actual": 0.0, "total": 0.0})
+        bucket["total"] += cost
+        bucket["forecast" if status == "forecast" else "actual"] += cost
+    findings = []
+    for currency, amounts in values.items():
+        resource_id = f"subscriptions/{subscription_id}/forecast/{start_date}"
+        findings.append({"finding_key": f"azure:cost-forecast:{subscription_id}:{start_date}:{currency}",
+            "provider": "azure", "resource_id": resource_id, "resource_name": "Azure subscription forecast",
+            "resource_type": "CostForecast", "reason": "Azure Cost Management forecast through the current month end.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"actual_cost_to_date": round(amounts["actual"], 2),
+                "forecast_cost": round(amounts["forecast"], 2), "projected_month_total": round(amounts["total"], 2),
+                "currency": currency, "period_start": start_date, "period_end": end_date,
+                "source": "Azure Cost Management Forecast API"}})
+    return findings
+
+
 def find_service_costs(result: Any, subscription_id: str) -> list[dict[str, Any]]:
     columns = getattr(result, "columns", None) or []
     names = [getattr(column, "name", None) if not isinstance(column, dict) else column.get("name") for column in columns]
@@ -283,6 +310,22 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             return find_service_costs(cost_client.query.usage(
                 scope=f"/subscriptions/{subscription_id}", parameters=query), subscription_id)
         _collect(findings, errors, "Azure cost by service", query_service_costs)
+        def query_monthly_forecast():
+            from azure.mgmt.costmanagement.models import ForecastAggregation, ForecastDataset, ForecastDefinition, ForecastTimePeriod
+            now = datetime.now(timezone.utc).date()
+            start = now.replace(day=1)
+            end = now.replace(day=28) + timedelta(days=4)
+            end = end.replace(day=1) - timedelta(days=1)
+            start_text = start.isoformat() + "T00:00:00Z"
+            end_text = end.isoformat() + "T23:59:59Z"
+            definition = ForecastDefinition(type="Usage", timeframe="Custom",
+                time_period=ForecastTimePeriod(from_property=start_text, to=end_text),
+                dataset=ForecastDataset(granularity="Daily",
+                    aggregation={"totalCost": ForecastAggregation(name="PreTaxCost", function="Sum")}),
+                include_actual_cost=True)
+            response = cost_client.forecast.usage(scope=f"/subscriptions/{subscription_id}", parameters=definition)
+            return find_cost_forecasts(response, subscription_id, start.isoformat(), end.isoformat())
+        _collect(findings, errors, "Azure cost forecast", query_monthly_forecast)
     try:
         disks = list(compute_client.disks.list())
         findings.extend(find_unattached_disks(disks))

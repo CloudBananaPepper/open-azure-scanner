@@ -1,6 +1,6 @@
 # Open Azure Scanner
 
-A read-only scanner using the official Azure SDK for Python and Azure Advisor. It finds paid App Service plans with no assigned apps, unattached managed disks and network interfaces, unassociated network security groups, unassigned public IP addresses, orphaned and old snapshots, Azure Advisor cost recommendations, subscription-scoped reservation purchase recommendations, and configured subscription cost budgets, and Actual Cost grouped by service for the last completed billing month. Advisor estimates are shown as monthly savings when annual savings metadata is available. The scanner does not change resources; verify each finding before acting.
+A read-only scanner using the official Azure SDK for Python and Azure Advisor. It finds paid App Service plans with no assigned apps, unattached managed disks and network interfaces, unassociated network security groups, unassigned public IP addresses, orphaned and old snapshots, Azure Advisor cost recommendations, subscription-scoped reservation purchase recommendations, and configured subscription cost budgets, Actual Cost grouped by service for the last completed billing month, and a current-month forecast from Azure Cost Management. Advisor estimates are shown as monthly savings when annual savings metadata is available. The scanner does not change resources; verify each finding before acting.
 
 ## Install
 
