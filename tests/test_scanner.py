@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_recommendations, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -104,6 +104,17 @@ def test_find_cost_forecasts_splits_actual_and_forecast_costs():
     assert finding["evidence"]["forecast_cost"] == 60
     assert finding["evidence"]["projected_month_total"] == 100
 
+def test_find_cost_anomalies_compares_yesterday_to_prior_same_weekdays():
+    days = ["2026-12-14", "2026-12-07", "2026-11-30", "2026-11-23"]
+    rows = [[20, day, "Compute", "USD"] for day in days] + [[100, "2026-12-21", "Compute", "USD"]]
+    result = SimpleNamespace(columns=[SimpleNamespace(name="PreTaxCost"), SimpleNamespace(name="UsageDate"),
+        SimpleNamespace(name="ServiceName"), SimpleNamespace(name="Currency")], rows=rows)
+    findings = find_cost_anomalies(result, "sub-1", today=datetime(2026, 12, 22).date())
+    assert len(findings) == 1
+    assert findings[0]["resource_type"] == "Cost_Anomaly"
+    assert findings[0]["evidence"]["impact"] == 80
+
+
 def test_run_scan_queries_cost_management_by_service(monkeypatch):
     import sys
     from types import ModuleType
@@ -112,6 +123,11 @@ def test_run_scan_queries_cost_management_by_service(monkeypatch):
     models.QueryDataset = lambda **kwargs: SimpleNamespace(**kwargs)
     models.QueryDefinition = lambda **kwargs: SimpleNamespace(**kwargs)
     models.QueryGrouping = lambda **kwargs: SimpleNamespace(**kwargs)
+    models.QueryTimePeriod = lambda **kwargs: SimpleNamespace(**kwargs)
+    models.ForecastAggregation = lambda **kwargs: SimpleNamespace(**kwargs)
+    models.ForecastDataset = lambda **kwargs: SimpleNamespace(**kwargs)
+    models.ForecastDefinition = lambda **kwargs: SimpleNamespace(**kwargs)
+    models.ForecastTimePeriod = lambda **kwargs: SimpleNamespace(**kwargs)
     for name in ("azure", "azure.mgmt", "azure.mgmt.costmanagement"):
         package = ModuleType(name)
         package.__path__ = []
@@ -121,13 +137,27 @@ def test_run_scan_queries_cost_management_by_service(monkeypatch):
     result = SimpleNamespace(columns=[SimpleNamespace(name="ServiceName"), SimpleNamespace(name="Currency"),
                                       SimpleNamespace(name="totalCost")],
                              rows=[["Storage", "USD", 15]])
-    client = SimpleNamespace(query=SimpleNamespace(usage=lambda **kwargs: query.update(kwargs) or result))
+    today = datetime.now(timezone.utc).date()
+    latest = today - timedelta(days=1)
+    dates = [latest - timedelta(days=7 * week) for week in range(1, 5)]
+    anomaly = SimpleNamespace(columns=[SimpleNamespace(name="UsageDate"), SimpleNamespace(name="ServiceName"),
+        SimpleNamespace(name="Currency"), SimpleNamespace(name="PreTaxCost")],
+        rows=[[day.strftime("%Y%m%d"), "Compute", "USD", 20] for day in dates] +
+             [[latest.strftime("%Y%m%d"), "Compute", "USD", 100]])
+    forecast = SimpleNamespace(columns=[SimpleNamespace(name="PreTaxCost"), SimpleNamespace(name="CostStatus"), SimpleNamespace(name="Currency")],
+        rows=[[100, "Forecast", "USD"]])
+    def usage(**kwargs):
+        query.update(kwargs)
+        return anomaly if kwargs["parameters"].timeframe == "Custom" else result
+    client = SimpleNamespace(query=SimpleNamespace(usage=usage), forecast=SimpleNamespace(usage=lambda **kwargs: forecast))
     findings = run_scan("sub-1", compute_client=SimpleNamespace(disks=SimpleNamespace(list=lambda: [])),
                         network_client=SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: [])),
                         cost_client=client)
     assert query["scope"] == "/subscriptions/sub-1"
-    assert query["parameters"].timeframe == "TheLastMonth"
+    assert query["parameters"].timeframe == "Custom"
     assert any(item["resource_type"] == "ServiceCost" for item in findings)
+    assert any(item["resource_type"] == "Cost_Anomaly" for item in findings)
+    assert any(item["resource_type"] == "CostForecast" for item in findings)
 
 
 def test_find_budgets_reports_amount_and_enabled_thresholds():

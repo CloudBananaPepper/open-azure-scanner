@@ -170,6 +170,38 @@ def find_cost_forecasts(result: Any, subscription_id: str, start_date: str, end_
     return findings
 
 
+
+def find_cost_anomalies(result, subscription_id, today=None, minimum_impact=10.0):
+    today = today or datetime.now(timezone.utc).date()
+    names = [getattr(c, "name", None) for c in (getattr(result, "columns", None) or [])]
+    idx = {name: i for i, name in enumerate(names) if name}
+    daily = {}
+    for row in getattr(result, "rows", None) or []:
+        raw = str(row[idx["UsageDate"]])
+        day = (datetime.strptime(raw[:8], "%Y%m%d") if raw.isdigit() else datetime.strptime(raw[:10], "%Y-%m-%d")).date()
+        service = str(row[idx["ServiceName"]] or "Unknown")
+        currency = str(row[idx["Currency"]] or "unknown")
+        key = (service, currency, day)
+        daily[key] = daily.get(key, 0.0) + float(row[idx["PreTaxCost"]] or 0)
+    latest = today - timedelta(days=1)
+    findings = []
+    for service, currency in {(a, b) for a, b, _ in daily}:
+        baseline_days = [latest - timedelta(days=7 * week) for week in range(1, 5)]
+        current = daily.get((service, currency, latest), 0.0)
+        baseline = sum(daily.get((service, currency, d), 0.0) for d in baseline_days) / 4
+        impact = current - baseline
+        if impact <= minimum_impact or (baseline > 0 and current < baseline * 2):
+            continue
+        findings.append({"finding_key": f"azure:cost-anomaly:{subscription_id}:{latest}:{service}:{currency}",
+            "provider": "azure", "resource_id": f"subscriptions/{subscription_id}/cost-anomalies/{latest}/{service}",
+            "resource_name": service, "resource_type": "Cost_Anomaly",
+            "reason": f"Completed-day cost {current:.2f} {currency} exceeded twice the four-week same-weekday baseline {baseline:.2f} {currency}.",
+            "location": None, "estimated_monthly_savings": round(impact, 2),
+            "evidence": {"daily_cost": round(current, 2), "baseline_cost": round(baseline, 2),
+                "impact": round(impact, 2), "currency": currency, "analysis_date": latest.isoformat(),
+                "source": "Azure Cost Management daily Actual Cost query"}})
+    return findings
+
 def find_service_costs(result: Any, subscription_id: str) -> list[dict[str, Any]]:
     columns = getattr(result, "columns", None) or []
     names = [getattr(column, "name", None) if not isinstance(column, dict) else column.get("name") for column in columns]
@@ -326,6 +358,19 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             response = cost_client.forecast.usage(scope=f"/subscriptions/{subscription_id}", parameters=definition)
             return find_cost_forecasts(response, subscription_id, start.isoformat(), end.isoformat())
         _collect(findings, errors, "Azure cost forecast", query_monthly_forecast)
+        def query_cost_anomalies():
+            from azure.mgmt.costmanagement.models import QueryAggregation, QueryDataset, QueryDefinition, QueryGrouping, QueryTimePeriod
+            today = datetime.now(timezone.utc).date()
+            latest = today - timedelta(days=1)
+            start = latest - timedelta(days=28)
+            query = QueryDefinition(type="ActualCost", timeframe="Custom",
+                time_period=QueryTimePeriod(from_property=start.isoformat() + "T00:00:00Z", to=latest.isoformat() + "T23:59:59Z"),
+                dataset=QueryDataset(granularity="Daily",
+                    aggregation={"totalCost": QueryAggregation(name="PreTaxCost", function="Sum")},
+                    grouping=[QueryGrouping(type="Dimension", name="ServiceName"), QueryGrouping(type="Dimension", name="Currency")]))
+            result = cost_client.query.usage(scope=f"/subscriptions/{subscription_id}", parameters=query)
+            return find_cost_anomalies(result, subscription_id)
+        _collect(findings, errors, "Azure cost anomalies", query_cost_anomalies)
     try:
         disks = list(compute_client.disks.list())
         findings.extend(find_unattached_disks(disks))
