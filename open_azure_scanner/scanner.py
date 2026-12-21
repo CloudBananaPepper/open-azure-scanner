@@ -306,7 +306,7 @@ def find_savings_plan_utilization(summaries, subscription_id, period_start, peri
     return findings
 
 
-def find_savings_plan_recommendations(recommendations, subscription_id, billing_scope, term):
+def find_savings_plan_recommendations(recommendations, subscription_id, billing_scope, term, scope_mode):
     findings = []
     for item in recommendations:
         def get(obj, snake, camel):
@@ -317,7 +317,7 @@ def find_savings_plan_recommendations(recommendations, subscription_id, billing_
         amount = get(detail, "commitment_amount", "commitmentAmount")
         savings = get(detail, "savings_amount", "savingsAmount")
         util = get(detail, "average_utilization_percentage", "averageUtilizationPercentage")
-        findings.append({"finding_key": f"azure:savings-plan-recommendation:{name}:{term}",
+        findings.append({"finding_key": f"azure:savings-plan-recommendation:{name}:{term}:{scope_mode}",
             "provider": "azure", "resource_id": get(item, "id", "id") or name,
             "resource_name": get(props, "arm_sku_name", "armSkuName") or "Azure Savings Plan",
             "resource_type": "SavingsPlanRecommendation",
@@ -330,7 +330,7 @@ def find_savings_plan_recommendations(recommendations, subscription_id, billing_
                 "estimated_savings_amount": float(savings) if savings is not None else None,
                 "savings_percentage": get(detail, "savings_percentage", "savingsPercentage"),
                 "average_utilization_percentage": float(util) if util is not None else None,
-                "currency": get(props, "currency_code", "currencyCode"), "billing_scope": billing_scope},
+                "currency": get(props, "currency_code", "currencyCode"), "billing_scope": billing_scope, "scope_mode": scope_mode},
             "scope": {"subscription_id": subscription_id}})
     return findings
 
@@ -482,19 +482,25 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
                 return find_savings_plan_utilization(values, subscription_id, start.isoformat(), end.isoformat())
             _collect(findings, errors, "Azure Savings Plan utilization", query_savings_plan_utilization)
         recommendations = getattr(cost_client, "benefit_recommendations", None)
-        billing_scope = os.getenv("AZURE_RESERVATION_BILLING_SCOPE", "").strip()
-        if billing_scope and recommendations is not None:
-            def query_savings_plan_recommendations(term):
-                scope = billing_scope.lstrip("/")
-                if not re.fullmatch(r"providers/Microsoft\.Billing/billingAccounts/[A-Za-z0-9:-]+(?:/billingProfiles/[A-Za-z0-9_-]+)?", scope):
-                    raise ValueError("AZURE_RESERVATION_BILLING_SCOPE must be a Microsoft.Billing account or billing profile scope.")
-                values = recommendations.list(billing_scope="/" + scope,
-                    filter=f"properties/lookBackPeriod eq 'Last30Days' AND properties/term eq '{term}'",
+        recommendation_scope = (os.getenv("AZURE_BENEFIT_RECOMMENDATION_SCOPE", "").strip()
+                                or os.getenv("AZURE_RESERVATION_BILLING_SCOPE", "").strip())
+        if recommendation_scope and recommendations is not None:
+            def query_savings_plan_recommendations(term, scope_mode):
+                scope = recommendation_scope.lstrip("/")
+                pattern = (r"subscriptions/[A-Za-z0-9-]+(?:/resourceGroups/[A-Za-z0-9._()-]+)?|"
+                           r"providers/Microsoft\.Billing/billingAccounts/[A-Za-z0-9:-]+(?:/billingProfiles/[A-Za-z0-9_-]+)?")
+                if not re.fullmatch(pattern, scope):
+                    raise ValueError("AZURE_BENEFIT_RECOMMENDATION_SCOPE must be a subscription, resource group, billing account, or billing profile scope.")
+                api_scope = "/" + scope
+                values = recommendations.list(billing_scope=api_scope,
+                    filter=f"properties/scope eq '{scope_mode}' AND properties/lookBackPeriod eq 'Last30Days' AND properties/term eq '{term}'",
                     expand="properties/allRecommendationDetails")
-                return find_savings_plan_recommendations(values, subscription_id, "/" + scope, term)
+                return find_savings_plan_recommendations(values, subscription_id, api_scope, term, scope_mode)
             for term in ("P1Y", "P3Y"):
-                _collect(findings, errors, f"Azure Savings Plan recommendations ({term})",
-                    lambda term=term: query_savings_plan_recommendations(term))
+                for scope_mode in ("Shared", "Single"):
+                    _collect(findings, errors, f"Azure Savings Plan recommendations ({term}, {scope_mode})",
+                        lambda term=term, scope_mode=scope_mode:
+                            query_savings_plan_recommendations(term, scope_mode))
     try:
         disks = list(compute_client.disks.list())
         findings.extend(find_unattached_disks(disks))

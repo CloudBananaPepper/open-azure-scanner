@@ -167,6 +167,7 @@ def test_run_scan_queries_cost_management_by_service(monkeypatch):
         benefit_recommendations=benefit_recommendations)
     monkeypatch.setenv("AZURE_RESERVATION_BILLING_SCOPE",
         "providers/Microsoft.Billing/billingAccounts/ABC/billingProfiles/PROFILE1")
+    monkeypatch.setenv("AZURE_BENEFIT_RECOMMENDATION_SCOPE", "subscriptions/sub-1/resourceGroups/rg1")
     findings = run_scan("sub-1", compute_client=SimpleNamespace(disks=SimpleNamespace(list=lambda: [])),
                         network_client=SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: [])),
                         cost_client=client)
@@ -184,10 +185,12 @@ def test_run_scan_queries_cost_management_by_service(monkeypatch):
     purchase = next(item for item in findings if item["resource_type"] == "SavingsPlanRecommendation")
     assert purchase["evidence"]["commitment_amount"] == 0.16
     assert purchase["evidence"]["estimated_savings_amount"] == 21.4
-    assert len(recommendation_calls) == 2
-    assert all(call["billing_scope"].endswith("/billingProfiles/PROFILE1") for call in recommendation_calls)
+    assert len(recommendation_calls) == 4
+    assert all(call["billing_scope"] == "/subscriptions/sub-1/resourceGroups/rg1" for call in recommendation_calls)
     assert any("P1Y" in call["filter"] for call in recommendation_calls)
     assert any("P3Y" in call["filter"] for call in recommendation_calls)
+    assert any("Shared" in call["filter"] for call in recommendation_calls)
+    assert any("Single" in call["filter"] for call in recommendation_calls)
 
 
 def test_find_budgets_reports_amount_and_enabled_thresholds():
