@@ -281,6 +281,31 @@ def find_reservation_utilization(summaries, subscription_id, period_start, perio
     return findings
 
 
+def find_savings_plan_utilization(summaries, subscription_id, period_start, period_end):
+    findings = []
+    for summary in summaries:
+        props = getattr(summary, "properties", None) or summary
+        get = props.get if isinstance(props, dict) else lambda key: getattr(props, key, None)
+        benefit_id = get("benefit_id") or getattr(summary, "id", None) or "unknown"
+        avg = get("avg_utilization_percentage")
+        if avg is None:
+            avg = get("utilization_percentage")
+        if avg is None:
+            continue
+        findings.append({"finding_key": f"azure:savings-plan-utilization:{subscription_id}:{benefit_id}:{period_end}",
+            "provider": "azure", "resource_id": str(benefit_id),
+            "resource_name": str(get("arm_sku_name") or "Azure Savings Plan"),
+            "resource_type": "CommitmentUtilization",
+            "reason": f"Savings Plan utilization averaged {float(avg):.1f}% over the reported daily summaries.",
+            "location": None, "estimated_monthly_savings": None,
+            "evidence": {"commitment_type": "SavingsPlan", "benefit_order_id": get("benefit_order_id"),
+                "average_utilization_percent": round(float(avg), 2),
+                "minimum_daily_utilization_percent": round(float(get("min_utilization_percentage") or avg), 2),
+                "maximum_daily_utilization_percent": round(float(get("max_utilization_percentage") or avg), 2),
+                "arm_sku_name": get("arm_sku_name"), "period_start": period_start, "period_end": period_end}})
+    return findings
+
+
 def find_reservation_recommendations(recommendations: Iterable[Any]) -> list[dict[str, Any]]:
     findings = []
     lookback_days = {"Last7Days": 7, "Last30Days": 30, "Last60Days": 60}
@@ -406,6 +431,27 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             result = cost_client.query.usage(scope=f"/subscriptions/{subscription_id}", parameters=query)
             return find_cost_anomalies(result, subscription_id)
         _collect(findings, errors, "Azure cost anomalies", query_cost_anomalies)
+        billing_scope = os.getenv("AZURE_RESERVATION_BILLING_SCOPE", "").strip()
+        benefit_summaries = getattr(cost_client, "benefit_utilization_summaries", None)
+        if billing_scope and benefit_summaries is not None:
+            def query_savings_plan_utilization():
+                match = re.fullmatch(
+                    r"/?providers/Microsoft\.Billing/billingAccounts/([A-Za-z0-9:-]+)(?:/billingProfiles/([A-Za-z0-9_-]+))?",
+                    billing_scope)
+                if not match:
+                    raise ValueError("AZURE_RESERVATION_BILLING_SCOPE must be a Microsoft.Billing account or billing profile scope.")
+                today = datetime.now(timezone.utc).date()
+                end = today - timedelta(days=1)
+                start = end - timedelta(days=6)
+                date_filter = f"properties/usageDate ge {start.isoformat()} AND properties/usageDate le {end.isoformat()}"
+                if match.group(2):
+                    values = benefit_summaries.list_by_billing_profile_id(
+                        match.group(1), match.group(2), grain_parameter="Daily", filter=date_filter)
+                else:
+                    values = benefit_summaries.list_by_billing_account_id(
+                        match.group(1), grain_parameter="Daily", filter=date_filter)
+                return find_savings_plan_utilization(values, subscription_id, start.isoformat(), end.isoformat())
+            _collect(findings, errors, "Azure Savings Plan utilization", query_savings_plan_utilization)
     try:
         disks = list(compute_client.disks.list())
         findings.extend(find_unattached_disks(disks))

@@ -149,7 +149,16 @@ def test_run_scan_queries_cost_management_by_service(monkeypatch):
     def usage(**kwargs):
         query.update(kwargs)
         return anomaly if kwargs["parameters"].timeframe == "Custom" else result
-    client = SimpleNamespace(query=SimpleNamespace(usage=usage), forecast=SimpleNamespace(usage=lambda **kwargs: forecast))
+    benefit_query = {}
+    benefit_summary = SimpleNamespace(properties=SimpleNamespace(
+        benefit_id="sp-1", benefit_order_id="order-1", sku_name="Compute Savings Plan",
+        avg_utilization_percentage=70, min_utilization_percentage=50, max_utilization_percentage=90))
+    benefits = SimpleNamespace(list_by_billing_profile_id=lambda *args, **kwargs:
+        benefit_query.update({"args": args, **kwargs}) or [benefit_summary])
+    client = SimpleNamespace(query=SimpleNamespace(usage=usage),
+        forecast=SimpleNamespace(usage=lambda **kwargs: forecast), benefit_utilization_summaries=benefits)
+    monkeypatch.setenv("AZURE_RESERVATION_BILLING_SCOPE",
+        "providers/Microsoft.Billing/billingAccounts/ABC/billingProfiles/PROFILE1")
     findings = run_scan("sub-1", compute_client=SimpleNamespace(disks=SimpleNamespace(list=lambda: [])),
                         network_client=SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: [])),
                         cost_client=client)
@@ -158,6 +167,12 @@ def test_run_scan_queries_cost_management_by_service(monkeypatch):
     assert any(item["resource_type"] == "ServiceCost" for item in findings)
     assert any(item["resource_type"] == "Cost_Anomaly" for item in findings)
     assert any(item["resource_type"] == "CostForecast" for item in findings)
+    assert benefit_query["args"] == ("ABC", "PROFILE1")
+    assert benefit_query["grain_parameter"] == "Daily"
+    assert "usageDate ge" in benefit_query["filter"]
+    savings_plan = next(item for item in findings
+        if item["resource_type"] == "CommitmentUtilization" and item["evidence"]["commitment_type"] == "SavingsPlan")
+    assert savings_plan["evidence"]["average_utilization_percent"] == 70
 
 
 def test_find_budgets_reports_amount_and_enabled_thresholds():
