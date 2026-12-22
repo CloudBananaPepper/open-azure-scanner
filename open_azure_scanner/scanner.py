@@ -144,6 +144,25 @@ def find_empty_paid_app_service_plans(plans: Iterable[Any]) -> list[dict[str, An
     return findings
 
 
+def find_empty_blob_containers(accounts, blob_service_factory):
+    findings=[]
+    for account in accounts:
+        endpoint=getattr(getattr(account,'primary_endpoints',None),'blob',None)
+        if not endpoint: continue
+        service=blob_service_factory(endpoint)
+        containers=list(service.list_containers())
+        account_id=getattr(account,'id',None) or getattr(account,'name','unknown')
+        if not containers:
+            findings.append({'finding_key':f'azure:empty-storage-account:{account_id}','provider':'azure','resource_id':account_id,'resource_name':getattr(account,'name',None) or account_id,'resource_type':'StorageAccount','reason':'Blob Storage account contains no containers; review whether it is still needed.','location':getattr(account,'location',None),'estimated_monthly_savings':None,'evidence':{'container_count':0,'blob_count':0}})
+            continue
+        for container in containers:
+            name=getattr(container,'name',None); client=service.get_container_client(name)
+            if next(iter(client.list_blobs()),None) is not None: continue
+            rid=f'{account_id}/blobServices/default/containers/{name}'
+            findings.append({'finding_key':f'azure:empty-container:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'BlobContainer','reason':'Blob container contains no blobs; review whether it is still needed.','location':getattr(account,'location',None),'estimated_monthly_savings':None,'evidence':{'blob_count':0}})
+    return findings
+
+
 def find_inactive_function_apps(apps, metrics_client, lookback_days=30):
     out=[]
     for app in apps:
@@ -405,7 +424,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -429,6 +448,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if metrics_client is None and credential is not None:
             from azure.monitor.query import MetricsQueryClient
             metrics_client = MetricsQueryClient(credential)
+        if storage_management_client is None:
+            from azure.mgmt.storage import StorageManagementClient
+            storage_management_client = StorageManagementClient(credential, subscription_id)
         if consumption_client is None:
             from azure.mgmt.consumption import ConsumptionManagementClient
             consumption_client = ConsumptionManagementClient(credential, subscription_id)
@@ -545,6 +567,11 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
         except Exception as exc:
             errors.append(f"Disk snapshots: {exc}")
+    if storage_management_client is not None:
+        def query_empty_blob_containers():
+            from azure.storage.blob import BlobServiceClient
+            return find_empty_blob_containers(storage_management_client.storage_accounts.list(), lambda endpoint: BlobServiceClient(endpoint, credential=credential))
+        _collect(findings, errors, "Azure empty Blob Storage containers", query_empty_blob_containers)
     if web_client is not None:
         app_reader = getattr(getattr(web_client, "web_apps", None), "list", None)
         if app_reader and metrics_client:

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -325,3 +325,16 @@ def test_inactive_function_app_requires_returned_zero_metrics():
     assert find_inactive_function_apps([app], client)[0]["evidence"]["execution_count"] == 0
     empty = SimpleNamespace(query_resource=lambda *args, **kwargs: SimpleNamespace(metrics=[]))
     assert find_inactive_function_apps([app], empty) == []
+
+
+def test_empty_blob_containers_checks_first_blob_only():
+    class Service:
+        def list_containers(self):
+            return [SimpleNamespace(name="empty"), SimpleNamespace(name="used")]
+        def get_container_client(self, name):
+            items = [] if name == "empty" else [object()]
+            return SimpleNamespace(list_blobs=lambda: iter(items))
+    account = SimpleNamespace(name="acct", id="/accounts/acct", location="eastus", primary_endpoints=SimpleNamespace(blob="https://acct.blob.core.windows.net"))
+    findings = find_empty_blob_containers([account], lambda _endpoint: Service())
+    assert len(findings) == 1
+    assert findings[0]["resource_name"] == "empty"
