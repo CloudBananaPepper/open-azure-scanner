@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -363,3 +363,16 @@ def test_idle_eventgrid_topics_require_returned_zero_metrics():
     assert len(findings) == 1
     assert findings[0]["resource_type"] == "EventGridTopic"
     assert findings[0]["evidence"]["publish_success_count"] == 0
+
+
+def test_idle_sql_databases_require_zero_connection_metrics():
+    server = SimpleNamespace(id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Sql/servers/sql1", name="sql1", location="eastus")
+    class Sql:
+        databases = SimpleNamespace(list_by_server=lambda *_args: [SimpleNamespace(id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Sql/servers/sql1/databases/db1", name="db1"), SimpleNamespace(id="/db/master", name="master")])
+    class Metrics:
+        def query_resource(self, _rid, _names, **_kwargs):
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
+    findings = find_idle_sql_databases([server], Sql(), Metrics(), 30)
+    assert len(findings) == 1
+    assert findings[0]["resource_type"] == "SqlDatabase"
+    assert findings[0]["evidence"]["successful_connections"] == 0

@@ -187,6 +187,25 @@ def find_idle_servicebus_entities(namespaces, servicebus_client, metrics_client,
     return findings
 
 
+
+def find_idle_sql_databases(servers, sql_client, metrics_client, lookback_days=30):
+    findings=[]
+    for server in servers:
+        server_id=getattr(server,'id',None); server_name=getattr(server,'name',None)
+        if not server_id or not server_name: continue
+        parts=server_id.split('/')
+        try: group=parts[parts.index('resourceGroups')+1]
+        except (ValueError,IndexError): continue
+        for database in sql_client.databases.list_by_server(group,server_name):
+            rid=getattr(database,'id',None); name=getattr(database,'name',None)
+            if not rid or not name or name.lower() == 'master': continue
+            result=metrics_client.query_resource(rid,['connection_successful'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
+            values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
+            if values and all(float(value)==0 for value in values):
+                findings.append({'finding_key':f'azure:idle-sql-database:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'SqlDatabase','reason':f'Azure Monitor reported no successful connections for {lookback_days} days; review whether this database is still needed.','location':getattr(server,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'connection_successful','successful_connections':0,'datapoints':len(values)}})
+    return findings
+
+
 def find_empty_blob_containers(accounts, blob_service_factory):
     findings=[]
     for account in accounts:
@@ -470,7 +489,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -503,6 +522,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if eventgrid_client is None:
             from azure.mgmt.eventgrid import EventGridManagementClient
             eventgrid_client = EventGridManagementClient(credential, subscription_id)
+        if sql_client is None:
+            from azure.mgmt.sql import SqlManagementClient
+            sql_client = SqlManagementClient(credential, subscription_id)
         if consumption_client is None:
             from azure.mgmt.consumption import ConsumptionManagementClient
             consumption_client = ConsumptionManagementClient(credential, subscription_id)
@@ -619,6 +641,11 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
         except Exception as exc:
             errors.append(f"Disk snapshots: {exc}")
+    if sql_client is not None and metrics_client is not None:
+        def query_idle_sql_databases():
+            days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
+            return find_idle_sql_databases(sql_client.servers.list(),sql_client,metrics_client,days)
+        _collect(findings,errors,"Azure SQL database activity metrics",query_idle_sql_databases)
     if eventgrid_client is not None and metrics_client is not None:
         def query_idle_eventgrid():
             days=max(1,int(os.getenv("MESSAGE_INACTIVITY_DAYS","30")))
