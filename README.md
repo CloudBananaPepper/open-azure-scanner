@@ -68,3 +68,5 @@ Load balancer and NAT gateway inactivity checks query ByteCount over NETWORK_INA
 Azure Cache for Redis inactivity checks query average connected clients over CACHE_INACTIVITY_DAYS (default 7). Grant Redis resource read and Azure Monitor metric read permissions. Missing metrics remain unknown.
 
 Log Analytics workspace inactivity checks query the Ingestion Volume metric over LOG_INACTIVITY_DAYS (default 30). Grant subscription resource read and Azure Monitor metric read permissions. Missing metrics remain unknown.
+
+VM inactivity checks query daily Percentage CPU averages over VM_CPU_LOOKBACK_DAYS (default 7) and report a mean below VM_LOW_CPU_THRESHOLD_PERCENT (default 5). At least one datapoint per day is required; missing coverage remains unknown.

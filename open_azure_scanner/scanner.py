@@ -191,6 +191,19 @@ def find_idle_servicebus_entities(namespaces, servicebus_client, metrics_client,
 
 
 
+
+def find_low_cpu_virtual_machines(virtual_machines, metrics_client, lookback_days=7, threshold_percent=5):
+    findings=[]
+    for vm in virtual_machines:
+        rid=getattr(vm,'id',None); name=getattr(vm,'name',None)
+        if not rid or not name: continue
+        result=metrics_client.query_resource(rid,['Percentage CPU'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Average'])
+        values=[point.average for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'average',None) is not None]
+        if len(values)>=lookback_days and sum(float(value) for value in values)/len(values)<threshold_percent:
+            findings.append({'finding_key':f'azure:idle-vm:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'VirtualMachine','reason':f'Azure Monitor reported average CPU below {threshold_percent}% over {lookback_days} days; review whether this VM is oversized or unused.','location':getattr(vm,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'Percentage CPU','average_cpu_percent':sum(float(value) for value in values)/len(values),'datapoints':len(values)}})
+    return findings
+
+
 def find_inactive_log_workspaces(workspaces, metrics_client, lookback_days=30):
     findings=[]
     for workspace in workspaces:
@@ -689,6 +702,11 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
         except Exception as exc:
             errors.append(f"Disk snapshots: {exc}")
+    if compute_client is not None and metrics_client is not None:
+        def query_low_cpu_virtual_machines():
+            days=max(1,int(os.getenv("VM_CPU_LOOKBACK_DAYS","7")))
+            return find_low_cpu_virtual_machines(compute_client.virtual_machines.list_all(),metrics_client,days,float(os.getenv("VM_LOW_CPU_THRESHOLD_PERCENT","5")))
+        _collect(findings,errors,"Azure VM CPU metrics",query_low_cpu_virtual_machines)
     if resource_client is not None and metrics_client is not None:
         def query_inactive_log_workspaces():
             days=max(1,int(os.getenv("LOG_INACTIVITY_DAYS","30")))
