@@ -190,6 +190,19 @@ def find_idle_servicebus_entities(namespaces, servicebus_client, metrics_client,
 
 
 
+
+def find_inactive_log_workspaces(workspaces, metrics_client, lookback_days=30):
+    findings=[]
+    for workspace in workspaces:
+        rid=getattr(workspace,'id',None); name=getattr(workspace,'name',None)
+        if not rid or not name: continue
+        result=metrics_client.query_resource(rid,['Ingestion Volume'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Count'])
+        values=[point.count for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'count',None) is not None]
+        if values and all(float(value)==0 for value in values):
+            findings.append({'finding_key':f'azure:inactive-log-workspace:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'LogAnalyticsWorkspace','reason':f'Azure Monitor reported zero ingested records for {lookback_days} days; review whether this workspace is still needed.','location':getattr(workspace,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'Ingestion Volume','ingested_records':0,'datapoints':len(values)}})
+    return findings
+
+
 def find_idle_redis_caches(caches, metrics_client, lookback_days=7):
     findings=[]
     for cache in caches:
@@ -518,7 +531,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, redis_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, redis_client: Any = None, resource_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -557,6 +570,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if redis_client is None:
             from azure.mgmt.redis import RedisManagementClient
             redis_client = RedisManagementClient(credential, subscription_id)
+        if resource_client is None:
+            from azure.mgmt.resource import ResourceManagementClient
+            resource_client = ResourceManagementClient(credential, subscription_id)
         if consumption_client is None:
             from azure.mgmt.consumption import ConsumptionManagementClient
             consumption_client = ConsumptionManagementClient(credential, subscription_id)
@@ -673,6 +689,12 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
         except Exception as exc:
             errors.append(f"Disk snapshots: {exc}")
+    if resource_client is not None and metrics_client is not None:
+        def query_inactive_log_workspaces():
+            days=max(1,int(os.getenv("LOG_INACTIVITY_DAYS","30")))
+            workspaces=resource_client.resources.list(filter="resourceType eq 'Microsoft.OperationalInsights/workspaces'")
+            return find_inactive_log_workspaces(workspaces,metrics_client,days)
+        _collect(findings,errors,"Azure Log Analytics ingestion metrics",query_inactive_log_workspaces)
     if redis_client is not None and metrics_client is not None:
         def query_idle_redis_caches():
             days=max(1,int(os.getenv("CACHE_INACTIVITY_DAYS","7")))
