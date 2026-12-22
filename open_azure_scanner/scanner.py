@@ -188,6 +188,22 @@ def find_idle_servicebus_entities(namespaces, servicebus_client, metrics_client,
 
 
 
+
+def find_idle_network_resources(load_balancers, nat_gateways, metrics_client, lookback_days=7):
+    findings=[]
+    for resource, resource_type, metric_name, label in [
+        *((item,'LoadBalancer','ByteCount','load-balancer') for item in load_balancers),
+        *((item,'NatGateway','ByteCount','nat-gateway') for item in nat_gateways),
+    ]:
+        rid=getattr(resource,'id',None); name=getattr(resource,'name',None)
+        if not rid or not name: continue
+        result=metrics_client.query_resource(rid,[metric_name],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
+        values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
+        if values and all(float(value)==0 for value in values):
+            findings.append({'finding_key':f'azure:idle-{label}:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':resource_type,'reason':f'Azure Monitor reported zero bytes processed for {lookback_days} days; review whether this resource is still needed.','location':getattr(resource,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':metric_name,'bytes_processed':0,'datapoints':len(values)}})
+    return findings
+
+
 def find_idle_sql_databases(servers, sql_client, metrics_client, lookback_days=30):
     findings=[]
     for server in servers:
@@ -641,6 +657,11 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
         except Exception as exc:
             errors.append(f"Disk snapshots: {exc}")
+    if network_client is not None and metrics_client is not None:
+        def query_idle_network_resources():
+            days=max(1,int(os.getenv("NETWORK_INACTIVITY_DAYS","7")))
+            return find_idle_network_resources(network_client.load_balancers.list_all(),network_client.nat_gateways.list_all(),metrics_client,days)
+        _collect(findings,errors,"Azure load balancer and NAT activity metrics",query_idle_network_resources)
     if sql_client is not None and metrics_client is not None:
         def query_idle_sql_databases():
             days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
