@@ -189,6 +189,19 @@ def find_idle_servicebus_entities(namespaces, servicebus_client, metrics_client,
 
 
 
+
+def find_idle_redis_caches(caches, metrics_client, lookback_days=7):
+    findings=[]
+    for cache in caches:
+        rid=getattr(cache,'id',None); name=getattr(cache,'name',None)
+        if not rid or not name: continue
+        result=metrics_client.query_resource(rid,['connectedclients'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Average'])
+        values=[point.average for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'average',None) is not None]
+        if values and all(float(value)<1 for value in values):
+            findings.append({'finding_key':f'azure:idle-redis-cache:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'RedisCache','reason':f'Azure Monitor reported fewer than one average connected client for {lookback_days} days; review whether this cache is still needed.','location':getattr(cache,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'connectedclients','average_connected_clients':max(float(v) for v in values)}})
+    return findings
+
+
 def find_idle_network_resources(load_balancers, nat_gateways, metrics_client, lookback_days=7):
     findings=[]
     for resource, resource_type, metric_name, label in [
@@ -505,7 +518,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, redis_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -541,6 +554,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if sql_client is None:
             from azure.mgmt.sql import SqlManagementClient
             sql_client = SqlManagementClient(credential, subscription_id)
+        if redis_client is None:
+            from azure.mgmt.redis import RedisManagementClient
+            redis_client = RedisManagementClient(credential, subscription_id)
         if consumption_client is None:
             from azure.mgmt.consumption import ConsumptionManagementClient
             consumption_client = ConsumptionManagementClient(credential, subscription_id)
@@ -657,6 +673,11 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
         except Exception as exc:
             errors.append(f"Disk snapshots: {exc}")
+    if redis_client is not None and metrics_client is not None:
+        def query_idle_redis_caches():
+            days=max(1,int(os.getenv("CACHE_INACTIVITY_DAYS","7")))
+            return find_idle_redis_caches(redis_client.redis.list_by_subscription(),metrics_client,days)
+        _collect(findings,errors,"Azure Redis activity metrics",query_idle_redis_caches)
     if network_client is not None and metrics_client is not None:
         def query_idle_network_resources():
             days=max(1,int(os.getenv("NETWORK_INACTIVITY_DAYS","7")))

@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_network_resources, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_network_resources, find_idle_redis_caches, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -386,3 +386,13 @@ def test_idle_load_balancer_and_nat_require_zero_byte_metrics():
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
     findings = find_idle_network_resources([load_balancer], [nat_gateway], Metrics(), 7)
     assert {item["resource_type"] for item in findings} == {"LoadBalancer", "NatGateway"}
+
+
+def test_idle_redis_caches_require_returned_connection_metrics():
+    cache = SimpleNamespace(id="/subscriptions/sub/providers/Microsoft.Cache/Redis/cache1", name="cache1", location="eastus")
+    class Metrics:
+        def query_resource(self, _rid, _names, **_kwargs):
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(average=0)])])])
+    findings = find_idle_redis_caches([cache], Metrics(), 7)
+    assert len(findings) == 1
+    assert findings[0]["evidence"]["average_connected_clients"] == 0

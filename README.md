@@ -64,3 +64,5 @@ Event Grid topic/domain inactivity checks use PublishSuccessCount over MESSAGE_I
 Azure SQL Database inactivity checks query successful-connection metrics over DATABASE_INACTIVITY_DAYS (default 30). Grant SQL server/database read and Azure Monitor metric read permissions. Master databases and databases with missing metric data are not classified.
 
 Load balancer and NAT gateway inactivity checks query ByteCount over NETWORK_INACTIVITY_DAYS (default 7). Grant network resource read and Azure Monitor metric read permissions. Missing metrics remain unknown; resource types without a supported byte metric are not classified.
+
+Azure Cache for Redis inactivity checks query average connected clients over CACHE_INACTIVITY_DAYS (default 7). Grant Redis resource read and Azure Monitor metric read permissions. Missing metrics remain unknown.
