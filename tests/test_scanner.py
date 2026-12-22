@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -210,11 +210,12 @@ def test_find_cost_recommendations_include_estimated_monthly_savings():
     recommendation = SimpleNamespace(name="rec-1", id="/recommendations/rec-1", category="Cost",
         resource_metadata=SimpleNamespace(resource_id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1"),
         extended_properties={"annualSavingsAmount": "1200", "savingsCurrency": "USD"},
-        short_description=SimpleNamespace(solution="Right-size this VM"), description=None, recommendation_type_id="idle-vm")
+        short_description=SimpleNamespace(solution="Right-size this VM"), description=None, recommendation_type_id="idle-vm", last_updated=datetime(2026, 12, 1, tzinfo=timezone.utc))
     finding = find_cost_recommendations([recommendation])[0]
     assert finding["resource_type"] == "AdvisorRecommendation"
     assert finding["estimated_monthly_savings"] == 100
     assert finding["evidence"]["savings_currency"] == "USD"
+    assert finding["evidence"]["last_updated"] == "2026-12-01T00:00:00+00:00"
 
 
 def test_run_scan_uses_subscription_scoped_readers():
@@ -338,3 +339,27 @@ def test_empty_blob_containers_checks_first_blob_only():
     findings = find_empty_blob_containers([account], lambda _endpoint: Service())
     assert len(findings) == 1
     assert findings[0]["resource_name"] == "empty"
+
+
+def test_idle_servicebus_entities_require_zero_message_metrics():
+    ns = SimpleNamespace(id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.ServiceBus/namespaces/ns", name="ns", location="eastus")
+    class Bus:
+        queues = SimpleNamespace(list_by_namespace=lambda **kwargs: [SimpleNamespace(name="idle-q"), SimpleNamespace(name="active-q")])
+        topics = SimpleNamespace(list_by_namespace=lambda **kwargs: [SimpleNamespace(name="idle-topic")])
+    class Metrics:
+        def query_resource(self, _rid, names, **kwargs):
+            value = 1 if names == ["OutgoingMessages"] and kwargs["filter"] == "EntityName eq 'active-q'" else 0
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=value)])])])
+    findings = find_idle_servicebus_entities([ns], Bus(), Metrics(), 30)
+    assert {item["resource_type"] for item in findings} == {"ServiceBusQueue", "ServiceBusTopic"}
+
+
+def test_idle_eventgrid_topics_require_returned_zero_metrics():
+    topic = SimpleNamespace(id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.EventGrid/topics/topic1", name="topic1", location="eastus")
+    class Metrics:
+        def query_resource(self, _rid, _names, **_kwargs):
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
+    findings = find_idle_eventgrid_topics([topic], Metrics(), 30)
+    assert len(findings) == 1
+    assert findings[0]["resource_type"] == "EventGridTopic"
+    assert findings[0]["evidence"]["publish_success_count"] == 0

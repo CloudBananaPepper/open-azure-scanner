@@ -144,6 +144,49 @@ def find_empty_paid_app_service_plans(plans: Iterable[Any]) -> list[dict[str, An
     return findings
 
 
+def find_idle_eventgrid_topics(topics, metrics_client, lookback_days=30):
+    findings=[]
+    for topic in topics:
+        rid=getattr(topic,'id',None); name=getattr(topic,'name',None)
+        if not rid or not name: continue
+        result=metrics_client.query_resource(rid,['PublishSuccessCount'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
+        values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
+        if values and all(float(value)==0 for value in values):
+            findings.append({'finding_key':f'azure:idle-eventgrid-topic:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'EventGridTopic','reason':f'Azure Monitor reported no successful publishes for {lookback_days} days; review whether this topic is still needed.','location':getattr(topic,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'publish_success_count':0,'datapoints':len(values)}})
+    return findings
+
+
+def find_idle_servicebus_entities(namespaces, servicebus_client, metrics_client, lookback_days=30):
+    findings=[]
+    def metric_total(namespace_id, name, metric_name):
+        result=metrics_client.query_resource(namespace_id,[metric_name],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'],filter=f"EntityName eq '{name}'")
+        vals=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
+        return sum(float(v) for v in vals) if vals else None
+    for namespace in namespaces:
+        rid=getattr(namespace,'id',None); name=getattr(namespace,'name',None)
+        if not rid or not name: continue
+        parts=rid.split('/')
+        try: group=parts[parts.index('resourceGroups')+1]
+        except (ValueError,IndexError): continue
+        queues=servicebus_client.queues.list_by_namespace(resource_group_name=group,namespace_name=name)
+        topics=servicebus_client.topics.list_by_namespace(resource_group_name=group,namespace_name=name)
+        for entity in queues:
+            entity_name=getattr(entity,'name',None)
+            if not entity_name: continue
+            incoming=metric_total(rid,entity_name,'IncomingMessages'); outgoing=metric_total(rid,entity_name,'OutgoingMessages')
+            if incoming == 0 and outgoing == 0:
+                key=f'{rid}/queues/{entity_name}'
+                findings.append({'finding_key':f'azure:idle-servicebus-queue:{key}','provider':'azure','resource_id':key,'resource_name':entity_name,'resource_type':'ServiceBusQueue','reason':f'Azure Monitor reported no incoming or outgoing messages for {lookback_days} days; review whether this queue is still needed.','location':getattr(namespace,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'incoming_messages':0,'outgoing_messages':0}})
+        for entity in topics:
+            entity_name=getattr(entity,'name',None)
+            if not entity_name: continue
+            incoming=metric_total(rid,entity_name,'IncomingMessages')
+            if incoming == 0:
+                key=f'{rid}/topics/{entity_name}'
+                findings.append({'finding_key':f'azure:idle-servicebus-topic:{key}','provider':'azure','resource_id':key,'resource_name':entity_name,'resource_type':'ServiceBusTopic','reason':f'Azure Monitor reported no incoming messages for {lookback_days} days; review whether this topic is still needed.','location':getattr(namespace,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'incoming_messages':0}})
+    return findings
+
+
 def find_empty_blob_containers(accounts, blob_service_factory):
     findings=[]
     for account in accounts:
@@ -414,17 +457,20 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
         except (TypeError, ValueError):
             annual = None
         recommendation_id = getattr(recommendation, "name", None) or getattr(recommendation, "recommendation_type_id", None) or resource_id
+        last_updated = getattr(recommendation, "last_updated", None)
+        if hasattr(last_updated, "isoformat"):
+            last_updated = last_updated.isoformat()
         findings.append({"finding_key": f"azure:advisor:{recommendation_id}", "provider": "azure", "resource_id": resource_id,
             "resource_name": resource_id.rsplit("/", 1)[-1], "resource_type": "AdvisorRecommendation",
             "reason": reason, "location": None, "estimated_monthly_savings": annual / 12 if annual is not None else None,
             "evidence": {"annual_savings": annual, "savings_currency": metadata.get("savingsCurrency"),
-                         "category": getattr(recommendation, "category", None), "recommendation_type_id": getattr(recommendation, "recommendation_type_id", None)}})
+                         "category": getattr(recommendation, "category", None), "recommendation_type_id": getattr(recommendation, "recommendation_type_id", None), "impact": getattr(recommendation, "impact", None), "last_updated": last_updated}})
     return findings
 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -451,6 +497,12 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if storage_management_client is None:
             from azure.mgmt.storage import StorageManagementClient
             storage_management_client = StorageManagementClient(credential, subscription_id)
+        if servicebus_client is None:
+            from azure.mgmt.servicebus import ServiceBusManagementClient
+            servicebus_client = ServiceBusManagementClient(credential, subscription_id)
+        if eventgrid_client is None:
+            from azure.mgmt.eventgrid import EventGridManagementClient
+            eventgrid_client = EventGridManagementClient(credential, subscription_id)
         if consumption_client is None:
             from azure.mgmt.consumption import ConsumptionManagementClient
             consumption_client = ConsumptionManagementClient(credential, subscription_id)
@@ -567,6 +619,20 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             findings.extend(find_stale_snapshots(snapshots, older_than_days=int(os.getenv("SNAPSHOT_STALE_DAYS", "90"))))
         except Exception as exc:
             errors.append(f"Disk snapshots: {exc}")
+    if eventgrid_client is not None and metrics_client is not None:
+        def query_idle_eventgrid():
+            days=max(1,int(os.getenv("MESSAGE_INACTIVITY_DAYS","30")))
+            topics=list(eventgrid_client.topics.list_by_subscription())
+            domains=getattr(eventgrid_client,"domains",None)
+            if domains is not None:
+                topics.extend(domains.list_by_subscription())
+            return find_idle_eventgrid_topics(topics,metrics_client,days)
+        _collect(findings,errors,"Azure Event Grid activity metrics",query_idle_eventgrid)
+    if servicebus_client is not None and metrics_client is not None:
+        def query_idle_servicebus():
+            days=max(1,int(os.getenv("MESSAGE_INACTIVITY_DAYS","30")))
+            return find_idle_servicebus_entities(servicebus_client.namespaces.list(),servicebus_client,metrics_client,days)
+        _collect(findings,errors,"Azure Service Bus activity metrics",query_idle_servicebus)
     if storage_management_client is not None:
         def query_empty_blob_containers():
             from azure.storage.blob import BlobServiceClient
