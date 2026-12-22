@@ -51,3 +51,6 @@ pytest
 ```
 
 MIT licensed.
+
+
+Function inactivity checks query Azure Monitor over FUNCTION_INACTIVITY_DAYS (default 30). Grant Microsoft.Insights/metrics/read. Missing or unsupported execution metrics are left unclassified.

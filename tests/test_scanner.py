@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -316,3 +316,12 @@ def test_run_scans_runs_each_subscription_once(monkeypatch):
     results = scanner.run_scans("sub-a, sub-b,sub-a")
     assert scanned == ["sub-a", "sub-b"]
     assert len(results) == 2
+
+
+def test_inactive_function_app_requires_returned_zero_metrics():
+    app = SimpleNamespace(kind="functionapp", id="/apps/fn", name="fn", location="eastus")
+    metric = SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0), SimpleNamespace(total=0)])])
+    client = SimpleNamespace(query_resource=lambda *args, **kwargs: SimpleNamespace(metrics=[metric]))
+    assert find_inactive_function_apps([app], client)[0]["evidence"]["execution_count"] == 0
+    empty = SimpleNamespace(query_resource=lambda *args, **kwargs: SimpleNamespace(metrics=[]))
+    assert find_inactive_function_apps([app], empty) == []

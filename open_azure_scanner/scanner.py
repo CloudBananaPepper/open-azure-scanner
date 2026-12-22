@@ -144,6 +144,19 @@ def find_empty_paid_app_service_plans(plans: Iterable[Any]) -> list[dict[str, An
     return findings
 
 
+def find_inactive_function_apps(apps, metrics_client, lookback_days=30):
+    out=[]
+    for app in apps:
+        if 'functionapp' not in str(getattr(app,'kind','') or '').casefold(): continue
+        rid=getattr(app,'id',None)
+        if not rid: continue
+        result=metrics_client.query_resource(rid,['FunctionExecutionCount'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
+        values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
+        if values and all(float(value)==0 for value in values):
+            out.append({'finding_key':f'azure:inactive-function-app:{rid}','provider':'azure','resource_id':rid,'resource_name':getattr(app,'name',None) or rid,'resource_type':'FunctionApp','reason':f'Azure reported zero function executions for {lookback_days} days.','location':getattr(app,'location',None),'estimated_monthly_savings':None,'evidence':{'metric':'FunctionExecutionCount','lookback_days':lookback_days,'datapoints':len(values),'execution_count':0}})
+    return out
+
+
 def find_cost_forecasts(result: Any, subscription_id: str, start_date: str, end_date: str) -> list[dict[str, Any]]:
     columns = getattr(result, "columns", None) or []
     names = [getattr(column, "name", None) if not isinstance(column, dict) else column.get("name") for column in columns]
@@ -392,7 +405,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None, cost_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -413,6 +426,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if web_client is None:
             from azure.mgmt.web import WebSiteManagementClient
             web_client = WebSiteManagementClient(credential, subscription_id)
+        if metrics_client is None and credential is not None:
+            from azure.monitor.query import MetricsQueryClient
+            metrics_client = MetricsQueryClient(credential)
         if consumption_client is None:
             from azure.mgmt.consumption import ConsumptionManagementClient
             consumption_client = ConsumptionManagementClient(credential, subscription_id)
@@ -530,6 +546,12 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         except Exception as exc:
             errors.append(f"Disk snapshots: {exc}")
     if web_client is not None:
+        app_reader = getattr(getattr(web_client, "web_apps", None), "list", None)
+        if app_reader and metrics_client:
+            def query_inactive_functions():
+                days = max(1, int(os.getenv("FUNCTION_INACTIVITY_DAYS", "30")))
+                return find_inactive_function_apps(app_reader(), metrics_client, days)
+            _collect(findings, errors, "Function App execution metrics", query_inactive_functions)
         plans = getattr(getattr(web_client, "app_service_plans", None), "list", None)
         if plans:
             _collect(findings, errors, "App Service plans",
