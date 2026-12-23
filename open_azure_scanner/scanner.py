@@ -282,6 +282,18 @@ def find_idle_managed_redis_clusters(clusters, metrics_client, lookback_days=7):
             findings.append({'finding_key':f'azure:idle-managed-redis:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'ManagedRedis','reason':f'Azure Monitor reported fewer than one maximum connected client for {lookback_days} days; review whether this cluster is still needed.','location':getattr(cluster,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'connectedclients','maximum_connected_clients':max(float(v) for v in values)}})
     return findings
 
+
+def find_idle_cosmos_accounts(accounts, metrics_client, lookback_days=30):
+    findings=[]
+    for account in accounts:
+        rid=getattr(account,'id',None); name=getattr(account,'name',None)
+        if not rid or not name: continue
+        result=metrics_client.query_resource(rid,['TotalRequestUnits'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
+        values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
+        if values and all(float(value)==0 for value in values):
+            findings.append({'finding_key':f'azure:idle-cosmos-account:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'CosmosDBAccount','reason':f'Azure Monitor reported zero TotalRequestUnits for {lookback_days} days; review whether this account is still needed.','location':getattr(account,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'TotalRequestUnits','total_request_units':0,'datapoints':len(values)}})
+    return findings
+
 def find_idle_network_resources(load_balancers, nat_gateways, metrics_client, lookback_days=7):
     findings=[]
     for resource, resource_type, metric_name, label in [
@@ -598,7 +610,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, redis_client: Any = None, redis_enterprise_client: Any = None, resource_client: Any = None, logs_query_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, cosmos_client: Any = None, redis_client: Any = None, redis_enterprise_client: Any = None, resource_client: Any = None, logs_query_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -634,6 +646,9 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if sql_client is None:
             from azure.mgmt.sql import SqlManagementClient
             sql_client = SqlManagementClient(credential, subscription_id)
+        if cosmos_client is None:
+            from azure.mgmt.cosmosdb import CosmosDBManagementClient
+            cosmos_client = CosmosDBManagementClient(credential, subscription_id)
         if redis_client is None:
             from azure.mgmt.redis import RedisManagementClient
             redis_client = RedisManagementClient(credential, subscription_id)
@@ -790,6 +805,11 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
             return find_idle_sql_databases(sql_client.servers.list(),sql_client,metrics_client,days)
         _collect(findings,errors,"Azure SQL database activity metrics",query_idle_sql_databases)
+    if cosmos_client is not None and metrics_client is not None:
+        def query_idle_cosmos_accounts():
+            days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
+            return find_idle_cosmos_accounts(cosmos_client.database_accounts.list(),metrics_client,days)
+        _collect(findings,errors,"Azure Cosmos DB request-unit metrics",query_idle_cosmos_accounts)
     if os.getenv("AZURE_KEYVAULT_AUDIT_LOGS_CONFIRMED", "").lower() == "true" and os.getenv("AZURE_KEYVAULT_LOG_WORKSPACE_ID") and resource_client is not None and credential is not None:
         def query_unused_key_vault_secrets():
             from azure.monitor.query import LogsQueryClient

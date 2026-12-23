@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_network_resources, find_idle_redis_caches, find_idle_managed_redis_clusters, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_network_resources, find_idle_redis_caches, find_idle_managed_redis_clusters, find_idle_cosmos_accounts, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -240,6 +240,19 @@ def test_run_scan_collects_managed_redis_activity():
     assert any(item["resource_type"] == "ManagedRedis" for item in findings)
 
 
+def test_run_scan_collects_cosmos_account_activity():
+    account=SimpleNamespace(id="/subscriptions/sub/providers/Microsoft.DocumentDB/databaseAccounts/db1",name="db1")
+    cosmos=SimpleNamespace(database_accounts=SimpleNamespace(list=lambda: [account]))
+    compute=SimpleNamespace(disks=SimpleNamespace(list=lambda: []))
+    network=SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: []))
+    class Metrics:
+        def query_resource(self, _rid, _names, **_kwargs):
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
+    findings=run_scan("sub-123",compute_client=compute,network_client=network,
+        cosmos_client=cosmos,metrics_client=Metrics())
+    assert any(item["resource_type"]=="CosmosDBAccount" for item in findings)
+
+
 def test_run_scan_includes_advisor_recommendations(monkeypatch):
     compute = SimpleNamespace(disks=SimpleNamespace(list=lambda: []))
     network = SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: []))
@@ -420,6 +433,24 @@ def test_idle_managed_redis_clusters_do_not_report_missing_metrics():
         def query_resource(self, _rid, _names, **_kwargs):
             return SimpleNamespace(metrics=[])
     assert find_idle_managed_redis_clusters([cluster], Metrics(), 7) == []
+
+
+def test_idle_cosmos_accounts_require_returned_zero_request_units():
+    account=SimpleNamespace(id="/subscriptions/sub/providers/Microsoft.DocumentDB/databaseAccounts/db1",name="db1",location="eastus")
+    class Metrics:
+        def query_resource(self, _rid, _names, **kwargs):
+            assert kwargs["aggregations"] == ["Total"]
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
+    findings=find_idle_cosmos_accounts([account],Metrics(),30)
+    assert len(findings)==1
+    assert findings[0]["resource_type"]=="CosmosDBAccount"
+
+
+def test_idle_cosmos_accounts_do_not_report_missing_metrics():
+    account=SimpleNamespace(id="/subscriptions/sub/providers/Microsoft.DocumentDB/databaseAccounts/db1",name="db1")
+    class Metrics:
+        def query_resource(self, _rid, _names, **_kwargs): return SimpleNamespace(metrics=[])
+    assert find_idle_cosmos_accounts([account],Metrics(),30)==[]
 
 
 def test_idle_redis_caches_require_returned_connection_metrics():

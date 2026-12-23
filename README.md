@@ -61,7 +61,7 @@ Service Bus inactivity checks compare per-entity incoming/outgoing message metri
 
 Event Grid topic/domain inactivity checks use PublishSuccessCount over MESSAGE_INACTIVITY_DAYS (default 30). Grant Microsoft.EventGrid/topics/read, Microsoft.EventGrid/domains/read, and Microsoft.Insights/metrics/read. Missing metric data remains unclassified.
 
-Azure SQL Database inactivity checks query successful-connection metrics over DATABASE_INACTIVITY_DAYS (default 30). Grant SQL server/database read and Azure Monitor metric read permissions. Master databases and databases with missing metric data are not classified.
+Azure SQL Database inactivity checks query successful-connection metrics over DATABASE_INACTIVITY_DAYS (default 30). Cosmos DB accounts query TotalRequestUnits over the same window; missing metric series remain unknown. Grant SQL server/database read and Azure Monitor metric read permissions. Master databases and databases with missing metric data are not classified.
 
 Load balancer and NAT gateway inactivity checks query ByteCount over NETWORK_INACTIVITY_DAYS (default 7). Grant network resource read and Azure Monitor metric read permissions. Missing metrics remain unknown; resource types without a supported byte metric are not classified.
 
