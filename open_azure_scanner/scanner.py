@@ -150,10 +150,25 @@ def find_idle_eventgrid_topics(topics, metrics_client, lookback_days=30):
     for topic in topics:
         rid=getattr(topic,'id',None); name=getattr(topic,'name',None)
         if not rid or not name: continue
-        result=metrics_client.query_resource(rid,['PublishSuccessCount'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
-        values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
+        is_domain_topic='/domains/' in rid.lower() and '/topics/' in rid.lower()
+        query_id=rid.rsplit('/topics/',1)[0] if is_domain_topic else rid
+        result=metrics_client.query_resource(query_id,['PublishSuccessCount'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
+        values=[]
+        for metric in (getattr(result,'metrics',None) or []):
+            for series in (getattr(metric,'timeseries',None) or []):
+                if is_domain_topic:
+                    dimensions=getattr(series,'metadata_values',None) or getattr(series,'metadatavalues',None) or []
+                    matches=False
+                    for dimension in dimensions:
+                        dimension_name=getattr(getattr(dimension,'name',None),'value',None) or getattr(dimension,'name',None)
+                        dimension_value=getattr(dimension,'value',None)
+                        if str(dimension_name).lower()=='topic' and str(dimension_value).lower()==name.lower():
+                            matches=True
+                    if not matches: continue
+                values.extend(point.total for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None)
         if values and all(float(value)==0 for value in values):
-            findings.append({'finding_key':f'azure:idle-eventgrid-topic:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'EventGridTopic','reason':f'Azure Monitor reported no successful publishes for {lookback_days} days; review whether this topic is still needed.','location':getattr(topic,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'publish_success_count':0,'datapoints':len(values)}})
+            kind='EventGridDomainTopic' if is_domain_topic else 'EventGridTopic'
+            findings.append({'finding_key':f'azure:idle-eventgrid-topic:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':kind,'reason':f'Azure Monitor reported no successful publishes for {lookback_days} days; review whether this topic is still needed.','location':getattr(topic,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'publish_success_count':0,'datapoints':len(values)}})
     return findings
 
 
@@ -794,8 +809,15 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             days=max(1,int(os.getenv("MESSAGE_INACTIVITY_DAYS","30")))
             topics=list(eventgrid_client.topics.list_by_subscription())
             domains=getattr(eventgrid_client,"domains",None)
-            if domains is not None:
-                topics.extend(domains.list_by_subscription())
+            domain_topics=getattr(eventgrid_client,"domain_topics",None)
+            if domains is not None and domain_topics is not None:
+                for domain in domains.list_by_subscription():
+                    parts=str(getattr(domain,"id","") or "").strip("/").split("/")
+                    try:
+                        group=parts[[part.lower() for part in parts].index("resourcegroups")+1]
+                    except (ValueError,IndexError):
+                        continue
+                    topics.extend(domain_topics.list_by_domain(group,domain.name))
             return find_idle_eventgrid_topics(topics,metrics_client,days)
         _collect(findings,errors,"Azure Event Grid activity metrics",query_idle_eventgrid)
     if servicebus_client is not None and metrics_client is not None:

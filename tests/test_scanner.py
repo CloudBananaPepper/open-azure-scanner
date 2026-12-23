@@ -430,3 +430,23 @@ def test_unused_key_vault_secrets_match_successful_access_by_vault_and_name():
     findings = find_unused_key_vault_secrets(records, rows, 90, now)
     assert [item["resource_name"] for item in findings] == ["old"]
     assert findings[0]["evidence"]["audit_event"] == "SecretGet"
+
+
+def test_idle_eventgrid_domain_topics_match_parent_metric_dimension():
+    domain_id = "/subscriptions/sub/resourceGroups/rg/providers/Microsoft.EventGrid/domains/domain1"
+    topics = [
+        SimpleNamespace(id=domain_id + "/topics/idle", name="idle", location="eastus"),
+        SimpleNamespace(id=domain_id + "/topics/active", name="active", location="eastus"),
+    ]
+    class Metrics:
+        def query_resource(self, resource_id, _names, **_kwargs):
+            assert resource_id == domain_id
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[
+                SimpleNamespace(metadata_values=[SimpleNamespace(name=SimpleNamespace(value="Topic"), value="idle")],
+                    data=[SimpleNamespace(total=0)]),
+                SimpleNamespace(metadata_values=[SimpleNamespace(name=SimpleNamespace(value="Topic"), value="active")],
+                    data=[SimpleNamespace(total=3)]),
+            ])])
+    findings = find_idle_eventgrid_topics(topics, Metrics(), 30)
+    assert [item["resource_name"] for item in findings] == ["idle"]
+    assert findings[0]["resource_type"] == "EventGridDomainTopic"
