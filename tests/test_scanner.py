@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_network_resources, find_idle_redis_caches, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_network_resources, find_idle_redis_caches, find_idle_managed_redis_clusters, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -226,6 +226,20 @@ def test_run_scan_uses_subscription_scoped_readers():
     assert findings[0]["scanned_at"]
 
 
+def test_run_scan_collects_managed_redis_activity():
+    compute = SimpleNamespace(disks=SimpleNamespace(list=lambda: []), virtual_machines=SimpleNamespace(list_all=lambda: []))
+    network = SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: []),
+        load_balancers=SimpleNamespace(list_all=lambda: []), nat_gateways=SimpleNamespace(list_all=lambda: []))
+    cluster = SimpleNamespace(id="/subscriptions/sub/providers/Microsoft.Cache/redisEnterprise/cache1", name="cache1")
+    redis_enterprise = SimpleNamespace(redis_enterprise=SimpleNamespace(list=lambda: [cluster]))
+    class Metrics:
+        def query_resource(self, _rid, _names, **_kwargs):
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(maximum=0)])])])
+    findings = run_scan("sub-123", compute_client=compute, network_client=network,
+        redis_enterprise_client=redis_enterprise, metrics_client=Metrics())
+    assert any(item["resource_type"] == "ManagedRedis" for item in findings)
+
+
 def test_run_scan_includes_advisor_recommendations(monkeypatch):
     compute = SimpleNamespace(disks=SimpleNamespace(list=lambda: []))
     network = SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: []))
@@ -386,6 +400,26 @@ def test_idle_load_balancer_and_nat_require_zero_byte_metrics():
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
     findings = find_idle_network_resources([load_balancer], [nat_gateway], Metrics(), 7)
     assert {item["resource_type"] for item in findings} == {"LoadBalancer", "NatGateway"}
+
+
+def test_idle_managed_redis_clusters_require_returned_maximum_connection_metrics():
+    cluster = SimpleNamespace(id="/subscriptions/sub/providers/Microsoft.Cache/redisEnterprise/cache1", name="cache1", location="eastus")
+    class Metrics:
+        def query_resource(self, _rid, _names, **kwargs):
+            assert kwargs["aggregations"] == ["Maximum"]
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(maximum=0)])])])
+    findings = find_idle_managed_redis_clusters([cluster], Metrics(), 7)
+    assert len(findings) == 1
+    assert findings[0]["resource_type"] == "ManagedRedis"
+    assert findings[0]["evidence"]["maximum_connected_clients"] == 0
+
+
+def test_idle_managed_redis_clusters_do_not_report_missing_metrics():
+    cluster = SimpleNamespace(id="/subscriptions/sub/providers/Microsoft.Cache/redisEnterprise/cache1", name="cache1")
+    class Metrics:
+        def query_resource(self, _rid, _names, **_kwargs):
+            return SimpleNamespace(metrics=[])
+    assert find_idle_managed_redis_clusters([cluster], Metrics(), 7) == []
 
 
 def test_idle_redis_caches_require_returned_connection_metrics():

@@ -65,7 +65,7 @@ Azure SQL Database inactivity checks query successful-connection metrics over DA
 
 Load balancer and NAT gateway inactivity checks query ByteCount over NETWORK_INACTIVITY_DAYS (default 7). Grant network resource read and Azure Monitor metric read permissions. Missing metrics remain unknown; resource types without a supported byte metric are not classified.
 
-Azure Cache for Redis inactivity checks query average connected clients over CACHE_INACTIVITY_DAYS (default 7). Grant Redis resource read and Azure Monitor metric read permissions. Missing metrics remain unknown.
+Azure Cache for Redis inactivity checks query average connected clients over CACHE_INACTIVITY_DAYS (default 7). Grant Redis resource read and Azure Monitor metric read permissions. Missing metrics remain unknown. Azure Managed Redis clusters use the connectedclients metric with Maximum aggregation over the same window; the scanner reports only complete returned series below one, so missing telemetry stays unknown. Grant Redis Enterprise resource read permission.
 
 Log Analytics workspace inactivity checks query the Ingestion Volume metric over LOG_INACTIVITY_DAYS (default 30). Grant subscription resource read and Azure Monitor metric read permissions. Missing metrics remain unknown.
 
