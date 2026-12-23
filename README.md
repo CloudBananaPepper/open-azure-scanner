@@ -61,13 +61,13 @@ Service Bus inactivity checks compare per-entity daily incoming/outgoing message
 
 Event Grid topic/domain inactivity checks use daily PublishSuccessCount totals over MESSAGE_INACTIVITY_DAYS (default 30) and require a datapoint for every day in the window. Grant Microsoft.EventGrid/topics/read, Microsoft.EventGrid/domains/read, and Microsoft.Insights/metrics/read. Missing metric data remains unclassified.
 
-Azure SQL Database inactivity checks query successful-connection metrics over DATABASE_INACTIVITY_DAYS (default 30). Cosmos DB accounts query TotalRequestUnits over the same window; missing metric series remain unknown. Grant SQL server/database read and Azure Monitor metric read permissions. Master databases and databases with missing metric data are not classified.
+Azure SQL Database and Cosmos DB inactivity checks use daily successful-connection and TotalRequestUnits totals over DATABASE_INACTIVITY_DAYS (default 30), and require a metric point for every day in the window. Grant SQL server/database read and Azure Monitor metric read permissions. Master databases and databases with missing metric data are not classified.
 
-Load balancer and NAT gateway inactivity checks query ByteCount over NETWORK_INACTIVITY_DAYS (default 7). Grant network resource read and Azure Monitor metric read permissions. Missing metrics remain unknown; resource types without a supported byte metric are not classified.
+Load balancer and NAT gateway inactivity checks use daily ByteCount totals over NETWORK_INACTIVITY_DAYS (default 7) and require a metric point for every day in the window. Grant network resource read and Azure Monitor metric read permissions. Missing metrics remain unknown; resource types without a supported byte metric are not classified.
 
-Azure Cache for Redis inactivity checks query average connected clients over CACHE_INACTIVITY_DAYS (default 7). Grant Redis resource read and Azure Monitor metric read permissions. Missing metrics remain unknown. Azure Managed Redis clusters use the connectedclients metric with Maximum aggregation over the same window; the scanner reports only complete returned series below one, so missing telemetry stays unknown. Grant Redis Enterprise resource read permission.
+Azure Cache for Redis inactivity checks query daily average connected clients over CACHE_INACTIVITY_DAYS (default 7) and require a metric point for every day in the window. Azure Managed Redis clusters use daily maximum connectedclients over the same complete window. Missing or partial telemetry remains unknown. Grant Redis resource read and Azure Monitor metric read permissions. Grant Redis Enterprise resource read permission.
 
-Log Analytics workspace inactivity checks query the Ingestion Volume metric over LOG_INACTIVITY_DAYS (default 30). Grant subscription resource read and Azure Monitor metric read permissions. Missing metrics remain unknown.
+Log Analytics workspace inactivity checks query daily Ingestion Volume counts over LOG_INACTIVITY_DAYS (default 30) and require a metric point for every day in the window. Grant subscription resource read and Azure Monitor metric read permissions. Missing metrics remain unknown.
 
 VM inactivity checks query daily Percentage CPU averages over VM_CPU_LOOKBACK_DAYS (default 7) and report a mean below VM_LOW_CPU_THRESHOLD_PERCENT (default 5). At least one datapoint per day is required; missing coverage remains unknown.
 
