@@ -234,7 +234,7 @@ def test_run_scan_collects_managed_redis_activity():
     redis_enterprise = SimpleNamespace(redis_enterprise=SimpleNamespace(list=lambda: [cluster]))
     class Metrics:
         def query_resource(self, _rid, _names, **_kwargs):
-            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(maximum=0)])])])
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(maximum=0) for _ in range(30)])])])
     findings = run_scan("sub-123", compute_client=compute, network_client=network,
         redis_enterprise_client=redis_enterprise, metrics_client=Metrics())
     assert any(item["resource_type"] == "ManagedRedis" for item in findings)
@@ -247,7 +247,7 @@ def test_run_scan_collects_cosmos_account_activity():
     network=SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: []))
     class Metrics:
         def query_resource(self, _rid, _names, **_kwargs):
-            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0) for _ in range(30)])])])
     findings=run_scan("sub-123",compute_client=compute,network_client=network,
         cosmos_client=cosmos,metrics_client=Metrics())
     assert any(item["resource_type"]=="CosmosDBAccount" for item in findings)
@@ -403,7 +403,7 @@ def test_idle_sql_databases_require_zero_connection_metrics():
     class Metrics:
         def query_resource(self, _rid, _names, **_kwargs):
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
-    findings = find_idle_sql_databases([server], Sql(), Metrics(), 30)
+    findings = find_idle_sql_databases([server], Sql(), Metrics(), 1)
     assert len(findings) == 1
     assert findings[0]["resource_type"] == "SqlDatabase"
     assert findings[0]["evidence"]["successful_connections"] == 0
@@ -438,7 +438,7 @@ def test_idle_load_balancer_and_nat_require_zero_byte_metrics():
     class Metrics:
         def query_resource(self, _rid, _names, **_kwargs):
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
-    findings = find_idle_network_resources([load_balancer], [nat_gateway], Metrics(), 7)
+    findings = find_idle_network_resources([load_balancer], [nat_gateway], Metrics(), 1)
     assert {item["resource_type"] for item in findings} == {"LoadBalancer", "NatGateway"}
 
 
@@ -448,7 +448,7 @@ def test_idle_managed_redis_clusters_require_returned_maximum_connection_metrics
         def query_resource(self, _rid, _names, **kwargs):
             assert kwargs["aggregations"] == ["Maximum"]
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(maximum=0)])])])
-    findings = find_idle_managed_redis_clusters([cluster], Metrics(), 7)
+    findings = find_idle_managed_redis_clusters([cluster], Metrics(), 1)
     assert len(findings) == 1
     assert findings[0]["resource_type"] == "ManagedRedis"
     assert findings[0]["evidence"]["maximum_connected_clients"] == 0
@@ -459,7 +459,7 @@ def test_idle_managed_redis_clusters_do_not_report_missing_metrics():
     class Metrics:
         def query_resource(self, _rid, _names, **_kwargs):
             return SimpleNamespace(metrics=[])
-    assert find_idle_managed_redis_clusters([cluster], Metrics(), 7) == []
+    assert find_idle_managed_redis_clusters([cluster], Metrics(), 1) == []
 
 
 def test_idle_cosmos_accounts_require_returned_zero_request_units():
@@ -468,7 +468,7 @@ def test_idle_cosmos_accounts_require_returned_zero_request_units():
         def query_resource(self, _rid, _names, **kwargs):
             assert kwargs["aggregations"] == ["Total"]
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
-    findings=find_idle_cosmos_accounts([account],Metrics(),30)
+    findings=find_idle_cosmos_accounts([account],Metrics(),1)
     assert len(findings)==1
     assert findings[0]["resource_type"]=="CosmosDBAccount"
 
@@ -477,7 +477,7 @@ def test_idle_cosmos_accounts_do_not_report_missing_metrics():
     account=SimpleNamespace(id="/subscriptions/sub/providers/Microsoft.DocumentDB/databaseAccounts/db1",name="db1")
     class Metrics:
         def query_resource(self, _rid, _names, **_kwargs): return SimpleNamespace(metrics=[])
-    assert find_idle_cosmos_accounts([account],Metrics(),30)==[]
+    assert find_idle_cosmos_accounts([account],Metrics(),1)==[]
 
 
 def test_idle_redis_caches_require_returned_connection_metrics():
@@ -485,7 +485,7 @@ def test_idle_redis_caches_require_returned_connection_metrics():
     class Metrics:
         def query_resource(self, _rid, _names, **_kwargs):
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(average=0)])])])
-    findings = find_idle_redis_caches([cache], Metrics(), 7)
+    findings = find_idle_redis_caches([cache], Metrics(), 1)
     assert len(findings) == 1
     assert findings[0]["evidence"]["average_connected_clients"] == 0
 
@@ -495,7 +495,7 @@ def test_inactive_log_workspaces_require_zero_ingestion_metric():
     class Metrics:
         def query_resource(self, _rid, _names, **_kwargs):
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(count=0)])])])
-    findings = find_inactive_log_workspaces([workspace], Metrics(), 30)
+    findings = find_inactive_log_workspaces([workspace], Metrics(), 1)
     assert len(findings) == 1
     assert findings[0]["evidence"]["ingested_records"] == 0
 

@@ -254,7 +254,7 @@ def find_inactive_log_workspaces(workspaces, metrics_client, lookback_days=30):
         if not rid or not name: continue
         result=metrics_client.query_resource(rid,['Ingestion Volume'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Count'])
         values=[point.count for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'count',None) is not None]
-        if values and all(float(value)==0 for value in values):
+        if len(values)>=lookback_days and all(float(value)==0 for value in values):
             findings.append({'finding_key':f'azure:inactive-log-workspace:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'LogAnalyticsWorkspace','reason':f'Azure Monitor reported zero ingested records for {lookback_days} days; review whether this workspace is still needed.','location':getattr(workspace,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'Ingestion Volume','ingested_records':0,'datapoints':len(values)}})
     return findings
 
@@ -266,7 +266,7 @@ def find_idle_redis_caches(caches, metrics_client, lookback_days=7):
         if not rid or not name: continue
         result=metrics_client.query_resource(rid,['connectedclients'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Average'])
         values=[point.average for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'average',None) is not None]
-        if values and all(float(value)<1 for value in values):
+        if len(values)>=lookback_days and all(float(value)<1 for value in values):
             findings.append({'finding_key':f'azure:idle-redis-cache:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'RedisCache','reason':f'Azure Monitor reported fewer than one average connected client for {lookback_days} days; review whether this cache is still needed.','location':getattr(cache,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'connectedclients','average_connected_clients':max(float(v) for v in values)}})
     return findings
 
@@ -278,7 +278,7 @@ def find_idle_managed_redis_clusters(clusters, metrics_client, lookback_days=7):
         if not rid or not name: continue
         result=metrics_client.query_resource(rid,['connectedclients'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Maximum'])
         values=[point.maximum for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'maximum',None) is not None]
-        if values and all(float(value)<1 for value in values):
+        if len(values)>=lookback_days and all(float(value)<1 for value in values):
             findings.append({'finding_key':f'azure:idle-managed-redis:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'ManagedRedis','reason':f'Azure Monitor reported fewer than one maximum connected client for {lookback_days} days; review whether this cluster is still needed.','location':getattr(cluster,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'connectedclients','maximum_connected_clients':max(float(v) for v in values)}})
     return findings
 
@@ -290,7 +290,7 @@ def find_idle_cosmos_accounts(accounts, metrics_client, lookback_days=30):
         if not rid or not name: continue
         result=metrics_client.query_resource(rid,['TotalRequestUnits'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
         values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
-        if values and all(float(value)==0 for value in values):
+        if len(values)>=lookback_days and all(float(value)==0 for value in values):
             findings.append({'finding_key':f'azure:idle-cosmos-account:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'CosmosDBAccount','reason':f'Azure Monitor reported zero TotalRequestUnits for {lookback_days} days; review whether this account is still needed.','location':getattr(account,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'TotalRequestUnits','total_request_units':0,'datapoints':len(values)}})
     return findings
 
@@ -304,7 +304,7 @@ def find_idle_network_resources(load_balancers, nat_gateways, metrics_client, lo
         if not rid or not name: continue
         result=metrics_client.query_resource(rid,[metric_name],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
         values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
-        if values and all(float(value)==0 for value in values):
+        if len(values)>=lookback_days and all(float(value)==0 for value in values):
             findings.append({'finding_key':f'azure:idle-{label}:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':resource_type,'reason':f'Azure Monitor reported zero bytes processed for {lookback_days} days; review whether this resource is still needed.','location':getattr(resource,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':metric_name,'bytes_processed':0,'datapoints':len(values)}})
     return findings
 
@@ -322,7 +322,7 @@ def find_idle_sql_databases(servers, sql_client, metrics_client, lookback_days=3
             if not rid or not name or name.lower() == 'master': continue
             result=metrics_client.query_resource(rid,['connection_successful'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
             values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
-            if values and all(float(value)==0 for value in values):
+            if len(values)>=lookback_days and all(float(value)==0 for value in values):
                 findings.append({'finding_key':f'azure:idle-sql-database:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'SqlDatabase','reason':f'Azure Monitor reported no successful connections for {lookback_days} days; review whether this database is still needed.','location':getattr(server,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'connection_successful','successful_connections':0,'datapoints':len(values)}})
     return findings
 
