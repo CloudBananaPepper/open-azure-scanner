@@ -327,6 +327,20 @@ def find_idle_sql_databases(servers, sql_client, metrics_client, lookback_days=3
     return findings
 
 
+
+def find_idle_flexible_database_servers(servers, metrics_client, engine, lookback_days=30):
+    findings=[]
+    resource_type={'postgresql':'PostgreSQLFlexibleServer','mysql':'MySQLFlexibleServer'}[engine]
+    for server in servers:
+        rid=getattr(server,'id',None); name=getattr(server,'name',None)
+        if not rid or not name: continue
+        result=metrics_client.query_resource(rid,['active_connections'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Maximum'])
+        values=[point.maximum for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'maximum',None) is not None]
+        if len(values)>=lookback_days and all(float(value)==0 for value in values):
+            findings.append({'finding_key':f'azure:idle-{engine}-flexible-server:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':resource_type,'reason':f'Azure Monitor reported zero daily maximum active connections for {lookback_days} days; review whether this server is still needed.','location':getattr(server,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metric':'active_connections','maximum_active_connections':0,'datapoints':len(values)}})
+    return findings
+
+
 def find_empty_blob_containers(accounts, blob_service_factory):
     findings=[]
     for account in accounts:
@@ -610,7 +624,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, cosmos_client: Any = None, redis_client: Any = None, redis_enterprise_client: Any = None, resource_client: Any = None, logs_query_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, cosmos_client: Any = None, postgresql_client: Any = None, mysql_client: Any = None, redis_client: Any = None, redis_enterprise_client: Any = None, resource_client: Any = None, logs_query_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -649,6 +663,12 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if cosmos_client is None:
             from azure.mgmt.cosmosdb import CosmosDBManagementClient
             cosmos_client = CosmosDBManagementClient(credential, subscription_id)
+        if postgresql_client is None:
+            from azure.mgmt.postgresqlflexibleservers import PostgreSQLManagementClient
+            postgresql_client = PostgreSQLManagementClient(credential, subscription_id)
+        if mysql_client is None:
+            from azure.mgmt.mysqlflexibleservers import MySQLManagementClient
+            mysql_client = MySQLManagementClient(credential, subscription_id)
         if redis_client is None:
             from azure.mgmt.redis import RedisManagementClient
             redis_client = RedisManagementClient(credential, subscription_id)
@@ -805,6 +825,12 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
             return find_idle_sql_databases(sql_client.servers.list(),sql_client,metrics_client,days)
         _collect(findings,errors,"Azure SQL database activity metrics",query_idle_sql_databases)
+    for engine, client in (("postgresql",postgresql_client),("mysql",mysql_client)):
+        if client is not None and metrics_client is not None:
+            def query_idle_flexible_servers(engine=engine,client=client):
+                days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
+                return find_idle_flexible_database_servers(client.servers.list(),metrics_client,engine,days)
+            _collect(findings,errors,f"Azure {engine} Flexible Server activity metrics",query_idle_flexible_servers)
     if cosmos_client is not None and metrics_client is not None:
         def query_idle_cosmos_accounts():
             days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))

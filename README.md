@@ -73,3 +73,5 @@ VM inactivity checks query daily Percentage CPU averages over VM_CPU_LOOKBACK_DA
 
 
 Key Vault secret access-age checks are opt-in with AZURE_KEYVAULT_AUDIT_LOGS_CONFIRMED=true and AZURE_KEYVAULT_LOG_WORKSPACE_ID. SECRET_ACCESS_LOOKBACK_DAYS defaults to 90. Configure Key Vault AuditEvent diagnostics to the workspace first. AZURE_KEYVAULT_LOG_TABLE accepts AZKVAuditLogs (default) or AzureDiagnostics. Grant vault resource read, secret list, and Log Analytics query permissions.
+
+Azure Database for PostgreSQL and MySQL Flexible Server inactivity checks require zero daily maximum active_connections metrics over DATABASE_INACTIVITY_DAYS (default 30). Grant Microsoft.DBforPostgreSQL/flexibleServers/read, Microsoft.DBforMySQL/flexibleServers/read, and Microsoft.Insights/metrics/read; every daily metric point must be present.
