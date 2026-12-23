@@ -166,7 +166,7 @@ def find_idle_eventgrid_topics(topics, metrics_client, lookback_days=30):
                             matches=True
                     if not matches: continue
                 values.extend(point.total for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None)
-        if values and all(float(value)==0 for value in values):
+        if len(values)>=lookback_days and all(float(value)==0 for value in values):
             kind='EventGridDomainTopic' if is_domain_topic else 'EventGridTopic'
             findings.append({'finding_key':f'azure:idle-eventgrid-topic:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':kind,'reason':f'Azure Monitor reported no successful publishes for {lookback_days} days; review whether this topic is still needed.','location':getattr(topic,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'publish_success_count':0,'datapoints':len(values)}})
     return findings
@@ -177,7 +177,7 @@ def find_idle_servicebus_entities(namespaces, servicebus_client, metrics_client,
     def metric_total(namespace_id, name, metric_name):
         result=metrics_client.query_resource(namespace_id,[metric_name],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'],filter=f"EntityName eq '{name}'")
         vals=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
-        return sum(float(v) for v in vals) if vals else None
+        return sum(float(v) for v in vals) if len(vals)>=lookback_days else None
     for namespace in namespaces:
         rid=getattr(namespace,'id',None); name=getattr(namespace,'name',None)
         if not rid or not name: continue
@@ -368,7 +368,7 @@ def find_inactive_function_apps(apps, metrics_client, lookback_days=30):
         if not rid: continue
         result=metrics_client.query_resource(rid,['FunctionExecutionCount'],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Total'])
         values=[point.total for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'total',None) is not None]
-        if values and all(float(value)==0 for value in values):
+        if len(values)>=lookback_days and all(float(value)==0 for value in values):
             out.append({'finding_key':f'azure:inactive-function-app:{rid}','provider':'azure','resource_id':rid,'resource_name':getattr(app,'name',None) or rid,'resource_type':'FunctionApp','reason':f'Azure reported zero function executions for {lookback_days} days.','location':getattr(app,'location',None),'estimated_monthly_savings':None,'evidence':{'metric':'FunctionExecutionCount','lookback_days':lookback_days,'datapoints':len(values),'execution_count':0}})
     return out
 

@@ -53,13 +53,13 @@ pytest
 MIT licensed.
 
 
-Function inactivity checks query Azure Monitor over FUNCTION_INACTIVITY_DAYS (default 30). Grant Microsoft.Insights/metrics/read. Missing or unsupported execution metrics are left unclassified.
+Function inactivity checks query daily Azure Monitor FunctionExecutionCount totals over FUNCTION_INACTIVITY_DAYS (default 30) and require a datapoint for every day in the window. Grant Microsoft.Insights/metrics/read. Missing or unsupported execution metrics are left unclassified.
 
 Blob container checks list storage accounts and test each container for one blob. Grant subscription Reader and Storage Blob Data Reader permissions; findings are review prompts, not deletion instructions.
 
-Service Bus inactivity checks compare per-entity incoming/outgoing message metrics over MESSAGE_INACTIVITY_DAYS (default 30). Grant Service Bus namespace/entity read, Azure Monitor metric read, and subscription Reader access. Entities with missing metrics are left unclassified.
+Service Bus inactivity checks compare per-entity daily incoming/outgoing message totals over MESSAGE_INACTIVITY_DAYS (default 30) and require a datapoint for every day in the window. Grant Service Bus namespace/entity read, Azure Monitor metric read, and subscription Reader access. Entities with missing metrics are left unclassified.
 
-Event Grid topic/domain inactivity checks use PublishSuccessCount over MESSAGE_INACTIVITY_DAYS (default 30). Grant Microsoft.EventGrid/topics/read, Microsoft.EventGrid/domains/read, and Microsoft.Insights/metrics/read. Missing metric data remains unclassified.
+Event Grid topic/domain inactivity checks use daily PublishSuccessCount totals over MESSAGE_INACTIVITY_DAYS (default 30) and require a datapoint for every day in the window. Grant Microsoft.EventGrid/topics/read, Microsoft.EventGrid/domains/read, and Microsoft.Insights/metrics/read. Missing metric data remains unclassified.
 
 Azure SQL Database inactivity checks query successful-connection metrics over DATABASE_INACTIVITY_DAYS (default 30). Cosmos DB accounts query TotalRequestUnits over the same window; missing metric series remain unknown. Grant SQL server/database read and Azure Monitor metric read permissions. Master databases and databases with missing metric data are not classified.
 

@@ -350,9 +350,11 @@ def test_inactive_function_app_requires_returned_zero_metrics():
     app = SimpleNamespace(kind="functionapp", id="/apps/fn", name="fn", location="eastus")
     metric = SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0), SimpleNamespace(total=0)])])
     client = SimpleNamespace(query_resource=lambda *args, **kwargs: SimpleNamespace(metrics=[metric]))
-    assert find_inactive_function_apps([app], client)[0]["evidence"]["execution_count"] == 0
+    assert find_inactive_function_apps([app], client, 2)[0]["evidence"]["execution_count"] == 0
     empty = SimpleNamespace(query_resource=lambda *args, **kwargs: SimpleNamespace(metrics=[]))
-    assert find_inactive_function_apps([app], empty) == []
+    assert find_inactive_function_apps([app], empty, 2) == []
+    partial = SimpleNamespace(query_resource=lambda *args, **kwargs: SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])]))
+    assert find_inactive_function_apps([app], partial, 2) == []
 
 
 def test_empty_blob_containers_checks_first_blob_only():
@@ -377,7 +379,7 @@ def test_idle_servicebus_entities_require_zero_message_metrics():
         def query_resource(self, _rid, names, **kwargs):
             value = 1 if names == ["OutgoingMessages"] and kwargs["filter"] == "EntityName eq 'active-q'" else 0
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=value)])])])
-    findings = find_idle_servicebus_entities([ns], Bus(), Metrics(), 30)
+    findings = find_idle_servicebus_entities([ns], Bus(), Metrics(), 1)
     assert {item["resource_type"] for item in findings} == {"ServiceBusQueue", "ServiceBusTopic"}
 
 
@@ -386,10 +388,12 @@ def test_idle_eventgrid_topics_require_returned_zero_metrics():
     class Metrics:
         def query_resource(self, _rid, _names, **_kwargs):
             return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(total=0)])])])
-    findings = find_idle_eventgrid_topics([topic], Metrics(), 30)
+    findings = find_idle_eventgrid_topics([topic], Metrics(), 1)
     assert len(findings) == 1
     assert findings[0]["resource_type"] == "EventGridTopic"
     assert findings[0]["evidence"]["publish_success_count"] == 0
+    partial = SimpleNamespace(query_resource=lambda *_args, **_kwargs: SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[])])]))
+    assert find_idle_eventgrid_topics([topic], partial, 2) == []
 
 
 def test_idle_sql_databases_require_zero_connection_metrics():
@@ -535,6 +539,6 @@ def test_idle_eventgrid_domain_topics_match_parent_metric_dimension():
                 SimpleNamespace(metadata_values=[SimpleNamespace(name=SimpleNamespace(value="Topic"), value="active")],
                     data=[SimpleNamespace(total=3)]),
             ])])
-    findings = find_idle_eventgrid_topics(topics, Metrics(), 30)
+    findings = find_idle_eventgrid_topics(topics, Metrics(), 1)
     assert [item["resource_name"] for item in findings] == ["idle"]
     assert findings[0]["resource_type"] == "EventGridDomainTopic"
