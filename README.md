@@ -70,3 +70,6 @@ Azure Cache for Redis inactivity checks query average connected clients over CAC
 Log Analytics workspace inactivity checks query the Ingestion Volume metric over LOG_INACTIVITY_DAYS (default 30). Grant subscription resource read and Azure Monitor metric read permissions. Missing metrics remain unknown.
 
 VM inactivity checks query daily Percentage CPU averages over VM_CPU_LOOKBACK_DAYS (default 7) and report a mean below VM_LOW_CPU_THRESHOLD_PERCENT (default 5). At least one datapoint per day is required; missing coverage remains unknown.
+
+
+Key Vault secret access-age checks are opt-in with AZURE_KEYVAULT_AUDIT_LOGS_CONFIRMED=true and AZURE_KEYVAULT_LOG_WORKSPACE_ID. SECRET_ACCESS_LOOKBACK_DAYS defaults to 90. Configure Key Vault AuditEvent diagnostics to the workspace first. AZURE_KEYVAULT_LOG_TABLE accepts AZKVAuditLogs (default) or AzureDiagnostics. Grant vault resource read, secret list, and Log Analytics query permissions.

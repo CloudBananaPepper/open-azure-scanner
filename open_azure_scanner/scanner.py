@@ -4,6 +4,7 @@ import os
 import re
 from datetime import datetime, timezone, timedelta
 from typing import Any, Iterable
+from urllib.parse import urlsplit
 
 
 
@@ -190,6 +191,33 @@ def find_idle_servicebus_entities(namespaces, servicebus_client, metrics_client,
 
 
 
+
+
+def find_unused_key_vault_secrets(secret_records, access_rows, lookback_days=90, now=None):
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=lookback_days)
+    latest = {}
+    for timestamp, request_uri in access_rows:
+        if isinstance(timestamp, str):
+            try: timestamp = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            except ValueError: continue
+        if timestamp and timestamp.tzinfo is None: timestamp = timestamp.replace(tzinfo=timezone.utc)
+        parsed = urlsplit(str(request_uri or ""))
+        parts = [part for part in parsed.path.split("/") if part]
+        if len(parts) >= 2 and parts[0].lower() == "secrets" and timestamp:
+            key = (parsed.netloc.lower(), parts[1].lower())
+            latest[key] = max(timestamp, latest.get(key, timestamp))
+    findings = []
+    for record in secret_records:
+        key = (str(record["vault_host"]).lower(), str(record["secret_name"]).lower())
+        if latest.get(key) and latest[key] >= cutoff: continue
+        findings.append({"finding_key": f"azure:unused-key-vault-secret:{record['resource_id']}",
+            "provider": "azure", "resource_id": record["resource_id"], "resource_name": record["secret_name"],
+            "resource_type": "KeyVaultSecret",
+            "reason": f"No successful SecretGet audit event was found in the last {lookback_days} days; review whether this secret is still needed.",
+            "location": record.get("location"), "estimated_monthly_savings": None,
+            "evidence": {"lookback_days": lookback_days, "audit_event": "SecretGet",
+                "audit_logs_required": "Key Vault AuditEvent diagnostic logs must reach the configured Log Analytics workspace."}})
+    return findings
 
 
 def find_low_cpu_virtual_machines(virtual_machines, metrics_client, lookback_days=7, threshold_percent=5):
@@ -544,7 +572,7 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
 
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
-             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, redis_client: Any = None, resource_client: Any = None) -> list[dict[str, Any]]:
+             consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, redis_client: Any = None, resource_client: Any = None, logs_query_client: Any = None) -> list[dict[str, Any]]:
     """Run read-only checks for one Azure subscription."""
     subscription_id = (subscription_id or os.getenv("AZURE_SUBSCRIPTION_ID", "")).strip()
     if not subscription_id:
@@ -728,6 +756,39 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
             return find_idle_sql_databases(sql_client.servers.list(),sql_client,metrics_client,days)
         _collect(findings,errors,"Azure SQL database activity metrics",query_idle_sql_databases)
+    if os.getenv("AZURE_KEYVAULT_AUDIT_LOGS_CONFIRMED", "").lower() == "true" and os.getenv("AZURE_KEYVAULT_LOG_WORKSPACE_ID") and resource_client is not None and credential is not None:
+        def query_unused_key_vault_secrets():
+            from azure.monitor.query import LogsQueryClient
+            from azure.keyvault.secrets import SecretClient
+            days = max(1, int(os.getenv("SECRET_ACCESS_LOOKBACK_DAYS", "90")))
+            table = os.getenv("AZURE_KEYVAULT_LOG_TABLE", "AZKVAuditLogs")
+            if table not in {"AZKVAuditLogs", "AzureDiagnostics"}:
+                raise ValueError("AZURE_KEYVAULT_LOG_TABLE must be AZKVAuditLogs or AzureDiagnostics.")
+            if table == "AZKVAuditLogs":
+                query = f"{table} | where TimeGenerated >= ago({days}d) | where OperationName == 'SecretGet' and HttpStatusCode between (200 .. 299) | project TimeGenerated, RequestUri"
+            else:
+                query = f"{table} | where TimeGenerated >= ago({days}d) | where Category == 'AuditEvent' and ResourceType == 'VAULTS' and OperationName == 'SecretGet' and httpStatusCode_d between (200 .. 299) | project TimeGenerated, requestUri_s"
+            client = logs_query_client or LogsQueryClient(credential)
+            result = client.query_workspace(os.environ["AZURE_KEYVAULT_LOG_WORKSPACE_ID"], query, timespan=timedelta(days=days))
+            rows = [row for table_result in (getattr(result, "tables", None) or []) for row in table_result.rows]
+            access_rows = [(row[0], row[1]) for row in rows if len(row) >= 2]
+            records = []
+            vaults = resource_client.resources.list(filter="resourceType eq 'Microsoft.KeyVault/vaults'")
+            for vault in vaults:
+                props = getattr(vault, "properties", None) or {}
+                vault_uri = props.get("vaultUri") if isinstance(props, dict) else getattr(props, "vault_uri", None)
+                name = getattr(vault, "name", None)
+                if not vault_uri or not name:
+                    continue
+                client = SecretClient(vault_url=vault_uri, credential=credential)
+                for secret in client.list_properties_of_secrets():
+                    secret_name = getattr(secret, "name", None)
+                    if secret_name:
+                        records.append({"vault_host": urlsplit(vault_uri).netloc,
+                            "secret_name": secret_name, "resource_id": f"{getattr(vault, 'id', name)}/secrets/{secret_name}",
+                            "location": getattr(vault, "location", None)})
+            return find_unused_key_vault_secrets(records, access_rows, days)
+        _collect(findings, errors, "Key Vault access audit logs", query_unused_key_vault_secrets)
     if eventgrid_client is not None and metrics_client is not None:
         def query_idle_eventgrid():
             days=max(1,int(os.getenv("MESSAGE_INACTIVITY_DAYS","30")))

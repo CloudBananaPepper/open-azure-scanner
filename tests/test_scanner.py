@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_network_resources, find_idle_redis_caches, find_inactive_log_workspaces, find_low_cpu_virtual_machines, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_network_resources, find_idle_redis_caches, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -416,3 +416,17 @@ def test_low_cpu_vms_require_full_window_metric_coverage():
     findings = find_low_cpu_virtual_machines([vm], Metrics(), 7, 5)
     assert len(findings) == 1
     assert findings[0]["evidence"]["average_cpu_percent"] == 1
+
+
+def test_unused_key_vault_secrets_match_successful_access_by_vault_and_name():
+    now = datetime(2026, 12, 23, tzinfo=timezone.utc)
+    records = [
+        {"vault_host": "one.vault.azure.net", "secret_name": "used",
+         "resource_id": "/vaults/one/secrets/used"},
+        {"vault_host": "one.vault.azure.net", "secret_name": "old",
+         "resource_id": "/vaults/one/secrets/old"},
+    ]
+    rows = [(now - timedelta(days=5), "https://one.vault.azure.net/secrets/used/version")]
+    findings = find_unused_key_vault_secrets(records, rows, 90, now)
+    assert [item["resource_name"] for item in findings] == ["old"]
+    assert findings[0]["evidence"]["audit_event"] == "SecretGet"
