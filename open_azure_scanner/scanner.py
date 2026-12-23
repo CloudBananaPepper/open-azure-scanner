@@ -328,6 +328,20 @@ def find_idle_sql_databases(servers, sql_client, metrics_client, lookback_days=3
 
 
 
+def find_idle_sql_managed_instances(instances, metrics_client, lookback_days=30):
+    findings=[]
+    for instance in instances:
+        rid=getattr(instance,'id',None); name=getattr(instance,'name',None)
+        if not rid or not name: continue
+        values_by_metric={}
+        for metric_name in ('avg_workers_percent','io_requests'):
+            result=metrics_client.query_resource(rid,[metric_name],timespan=timedelta(days=lookback_days),granularity=timedelta(days=1),aggregations=['Maximum'])
+            values_by_metric[metric_name]=[point.maximum for metric in (getattr(result,'metrics',None) or []) for series in (getattr(metric,'timeseries',None) or []) for point in (getattr(series,'data',None) or []) if getattr(point,'maximum',None) is not None]
+        if all(len(v)>=lookback_days for v in values_by_metric.values()) and all(float(x)==0 for v in values_by_metric.values() for x in v):
+            findings.append({'finding_key':f'azure:idle-sql-managed-instance:{rid}','provider':'azure','resource_id':rid,'resource_name':name,'resource_type':'SqlManagedInstance','reason':f'Azure Monitor reported zero daily maximum worker utilization and I/O requests for {lookback_days} days; review whether this instance is still needed.','location':getattr(instance,'location',None),'estimated_monthly_savings':None,'evidence':{'lookback_days':lookback_days,'metrics':list(values_by_metric),'maximum_workers_percent':0,'maximum_io_requests':0}})
+    return findings
+
+
 def find_idle_flexible_database_servers(servers, metrics_client, engine, lookback_days=30):
     findings=[]
     resource_type={'postgresql':'PostgreSQLFlexibleServer','mysql':'MySQLFlexibleServer'}[engine]
@@ -823,7 +837,10 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
     if sql_client is not None and metrics_client is not None:
         def query_idle_sql_databases():
             days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
-            return find_idle_sql_databases(sql_client.servers.list(),sql_client,metrics_client,days)
+            findings=find_idle_sql_databases(sql_client.servers.list(),sql_client,metrics_client,days)
+            managed_instances=getattr(sql_client,'managed_instances',None)
+            if managed_instances is not None: findings.extend(find_idle_sql_managed_instances(managed_instances.list(),metrics_client,days))
+            return findings
         _collect(findings,errors,"Azure SQL database activity metrics",query_idle_sql_databases)
     for engine, client in (("postgresql",postgresql_client),("mysql",mysql_client)):
         if client is not None and metrics_client is not None:

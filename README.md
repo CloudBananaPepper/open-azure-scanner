@@ -2,6 +2,8 @@
 
 A read-only scanner using the official Azure SDK for Python and Azure Advisor. It finds paid App Service plans with no assigned apps, unattached managed disks and network interfaces, unassociated network security groups, unassigned public IP addresses, orphaned and old snapshots, Azure Advisor cost recommendations, subscription-scoped reservation purchase recommendations, one-year and three-year Savings Plan purchase recommendations at configured billing scope, and configured subscription cost budgets, Actual Cost grouped by service for the last completed billing month, a current-month forecast from Azure Cost Management, daily cost anomaly findings when yesterday's service cost exceeds twice the prior four same-weekday average by more than 10 currency units, seven-day Azure reservation utilization, and Azure Savings Plan utilization from a configured billing scope. Advisor estimates are shown as monthly savings when annual savings metadata is available. The scanner does not change resources; verify each finding before acting.
 
+Azure SQL Database inactivity checks use successful connections. SQL Managed Instance checks use daily maximum worker utilization and I/O request metrics and report an instance only when both remain zero for the full DATABASE_INACTIVITY_DAYS window (default 30); unsupported or partial telemetry remains unknown. Grant Microsoft.Sql/managedInstances/read and Microsoft.Insights/metrics/read at subscription scope.
+
 ## Install
 
 ```bash

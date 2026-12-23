@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_flexible_database_servers, find_idle_network_resources, find_idle_redis_caches, find_idle_managed_redis_clusters, find_idle_cosmos_accounts, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_sql_managed_instances, find_idle_flexible_database_servers, find_idle_network_resources, find_idle_redis_caches, find_idle_managed_redis_clusters, find_idle_cosmos_accounts, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -408,6 +408,34 @@ def test_idle_sql_databases_require_zero_connection_metrics():
     assert findings[0]["resource_type"] == "SqlDatabase"
     assert findings[0]["evidence"]["successful_connections"] == 0
 
+
+def test_idle_sql_managed_instances_require_complete_zero_worker_and_io_metrics():
+    instance=SimpleNamespace(id="/subscriptions/s/resourceGroups/rg/providers/Microsoft.Sql/managedInstances/mi1",name="mi1",location="eastus")
+    class Metrics:
+        def query_resource(self, rid, names, **kwargs):
+            assert rid==instance.id
+            assert names in (["avg_workers_percent"],["io_requests"])
+            assert kwargs["aggregations"]==["Maximum"]
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(maximum=0) for _ in range(3)])])])
+    findings=find_idle_sql_managed_instances([instance],Metrics(),3)
+    assert len(findings)==1
+    assert findings[0]["resource_type"]=="SqlManagedInstance"
+    class PartialMetrics(Metrics):
+        def query_resource(self, rid, names, **kwargs):
+            return SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(maximum=0)])])])
+    assert find_idle_sql_managed_instances([instance],PartialMetrics(),3)==[]
+
+
+
+def test_run_scan_collects_sql_managed_instance_activity(monkeypatch):
+    monkeypatch.setenv("DATABASE_INACTIVITY_DAYS","1")
+    instance=SimpleNamespace(id="/subscriptions/s/resourceGroups/rg/providers/Microsoft.Sql/managedInstances/mi1",name="mi1",location="eastus")
+    sql=SimpleNamespace(servers=SimpleNamespace(list=lambda:[]),managed_instances=SimpleNamespace(list=lambda:[instance]))
+    compute=SimpleNamespace(disks=SimpleNamespace(list=lambda:[]))
+    network=SimpleNamespace(network_security_groups=SimpleNamespace(list_all=lambda:[]))
+    metrics=SimpleNamespace(query_resource=lambda *_args,**_kwargs:SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[SimpleNamespace(maximum=0)])])]))
+    findings=run_scan("s",compute_client=compute,network_client=network,sql_client=sql,metrics_client=metrics)
+    assert any(item["resource_type"]=="SqlManagedInstance" for item in findings)
 
 
 def test_idle_flexible_database_servers_require_complete_zero_connection_metrics():
