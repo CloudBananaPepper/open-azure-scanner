@@ -83,6 +83,22 @@ def test_find_reservation_recommendations_normalize_lookback_savings():
     assert finding["evidence"]["recommended_quantity"] == 2
 
 
+def test_apply_resource_cost_estimates_uses_only_unambiguous_resource_costs():
+    findings = [
+        {"resource_type": "ManagedDisk", "resource_id": "/subscriptions/S/disks/d1", "evidence": {}},
+        {"resource_type": "DiskSnapshot", "resource_id": "/subscriptions/S/snapshots/s1", "evidence": {}},
+    ]
+    result = SimpleNamespace(
+        columns=[SimpleNamespace(name="ResourceId"), SimpleNamespace(name="Currency"), SimpleNamespace(name="totalCost")],
+        rows=[["/subscriptions/s/disks/d1", "USD", 8.25],
+              ["/subscriptions/S/snapshots/s1", "USD", 3],
+              ["/subscriptions/S/snapshots/s1", "EUR", 2]])
+    scanner.apply_resource_cost_estimates(findings, result)
+    assert findings[0]["estimated_monthly_savings"] == 8.25
+    assert findings[0]["evidence"]["cost_currency"] == "USD"
+    assert findings[1].get("estimated_monthly_savings") is None
+
+
 def test_find_service_costs_reads_service_currency_and_cost_columns():
     result = SimpleNamespace(columns=[SimpleNamespace(name="ServiceName"), SimpleNamespace(name="Currency"),
                                       SimpleNamespace(name="totalCost")],

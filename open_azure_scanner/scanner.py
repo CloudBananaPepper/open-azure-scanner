@@ -468,6 +468,36 @@ def find_service_costs(result: Any, subscription_id: str) -> list[dict[str, Any]
     return findings
 
 
+def apply_resource_cost_estimates(findings, result):
+    columns = getattr(result, "columns", None) or []
+    names = [getattr(column, "name", None) if not isinstance(column, dict) else column.get("name") for column in columns]
+    indexes = {name: index for index, name in enumerate(names) if name}
+    required = ("ResourceId", "Currency", "totalCost")
+    if any(name not in indexes for name in required):
+        return
+    costs = {}
+    for row in getattr(result, "rows", None) or []:
+        resource_id = row[indexes["ResourceId"]]
+        currency = row[indexes["Currency"]]
+        cost = row[indexes["totalCost"]]
+        if resource_id and currency and cost is not None:
+            costs.setdefault(str(resource_id).casefold(), {}).setdefault(str(currency), 0.0)
+            costs[str(resource_id).casefold()][str(currency)] += float(cost)
+    for finding in findings:
+        if finding.get("resource_type") not in ("ManagedDisk", "DiskSnapshot"):
+            continue
+        resource_costs = costs.get(str(finding.get("resource_id", "")).casefold(), {})
+        if len(resource_costs) != 1:
+            continue
+        currency, cost = next(iter(resource_costs.items()))
+        if cost <= 0:
+            continue
+        finding["estimated_monthly_savings"] = round(cost, 2)
+        finding.setdefault("evidence", {}).update({
+            "actual_monthly_cost": round(cost, 2), "cost_currency": currency,
+            "cost_period": "TheLastMonth", "cost_source": "Azure Cost Management ActualCost by ResourceId"})
+
+
 def find_budgets(budgets: Iterable[Any]) -> list[dict[str, Any]]:
     findings = []
     for budget in budgets:
@@ -963,6 +993,17 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         if getattr(consumption_client, "budgets", None) is not None:
             _collect(findings, errors, "Azure cost budgets",
                      lambda: find_budgets(consumption_client.budgets.list(scope=f"subscriptions/{subscription_id}")))
+    if cost_client is not None and any(f.get("resource_type") in ("ManagedDisk", "DiskSnapshot") for f in findings):
+        try:
+            from azure.mgmt.costmanagement.models import QueryAggregation, QueryDataset, QueryDefinition, QueryGrouping
+            query = QueryDefinition(type="ActualCost", timeframe="TheLastMonth", dataset=QueryDataset(
+                granularity="None", aggregation={"totalCost": QueryAggregation(name="PreTaxCost", function="Sum")},
+                grouping=[QueryGrouping(type="Dimension", name="ResourceId"),
+                          QueryGrouping(type="Dimension", name="Currency")]))
+            result = cost_client.query.usage(scope=f"/subscriptions/{subscription_id}", parameters=query)
+            apply_resource_cost_estimates(findings, result)
+        except Exception as exc:
+            errors.append(f"Azure disk and snapshot cost estimates: {exc}")
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
