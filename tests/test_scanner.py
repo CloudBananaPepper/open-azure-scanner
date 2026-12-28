@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_sql_managed_instances, find_idle_flexible_database_servers, find_idle_network_resources, find_idle_redis_caches, find_idle_managed_redis_clusters, find_idle_cosmos_accounts, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_sql_managed_instances, find_idle_flexible_database_servers, find_idle_synapse_sql_pools, find_idle_network_resources, find_idle_redis_caches, find_idle_managed_redis_clusters, find_idle_cosmos_accounts, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -207,6 +207,46 @@ def test_run_scan_queries_cost_management_by_service(monkeypatch):
     assert any("P3Y" in call["filter"] for call in recommendation_calls)
     assert any("Shared" in call["filter"] for call in recommendation_calls)
     assert any("Single" in call["filter"] for call in recommendation_calls)
+
+
+
+def test_find_idle_synapse_sql_pools_requires_full_zero_activity_window():
+    pool = SimpleNamespace(id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Synapse/workspaces/ws/sqlPools/warehouse",
+                           name="warehouse", location="eastus")
+    result = SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[
+        SimpleNamespace(total=0), SimpleNamespace(total=0), SimpleNamespace(total=0)])])])
+    calls = []
+    metrics = SimpleNamespace(query_resource=lambda *args, **kwargs:
+        calls.append((args, kwargs)) or result)
+    findings = find_idle_synapse_sql_pools([pool], metrics, lookback_days=3)
+    assert len(findings) == 1
+    assert findings[0]["resource_type"] == "SynapseSqlPool"
+    assert findings[0]["evidence"]["metric"] == "ActiveQueries"
+    assert calls[0][0][1] == ["ActiveQueries"]
+    assert calls[0][1]["aggregations"] == ["Total"]
+    result.metrics[0].timeseries[0].data[-1].total = 1
+    assert find_idle_synapse_sql_pools([pool], metrics, lookback_days=3) == []
+    result.metrics[0].timeseries[0].data[-1].total = 0
+    result.metrics[0].timeseries[0].data.pop()
+    assert find_idle_synapse_sql_pools([pool], metrics, lookback_days=3) == []
+
+
+
+def test_run_scan_lists_synapse_pools_and_queries_activity_metrics(monkeypatch):
+    monkeypatch.setenv("DATABASE_INACTIVITY_DAYS", "1")
+    pool = SimpleNamespace(id="/subscriptions/sub/resourceGroups/rg/providers/Microsoft.Synapse/workspaces/ws/sqlPools/warehouse",
+                           name="warehouse", location="eastus")
+    resource_calls = []
+    resource_client = SimpleNamespace(resources=SimpleNamespace(list=lambda **kwargs:
+        resource_calls.append(kwargs) or [pool]))
+    metrics = SimpleNamespace(query_resource=lambda *args, **kwargs:
+        SimpleNamespace(metrics=[SimpleNamespace(timeseries=[SimpleNamespace(data=[
+            SimpleNamespace(total=0)])])]))
+    findings = run_scan("sub", compute_client=SimpleNamespace(disks=SimpleNamespace(list=lambda: [])),
+        network_client=SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: [])),
+        resource_client=resource_client, metrics_client=metrics)
+    assert {"filter": "resourceType eq 'Microsoft.Synapse/workspaces/sqlPools'"} in resource_calls
+    assert any(item["resource_type"] == "SynapseSqlPool" for item in findings)
 
 
 def test_find_budgets_reports_amount_and_enabled_thresholds():

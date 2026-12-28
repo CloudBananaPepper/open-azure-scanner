@@ -355,6 +355,38 @@ def find_idle_flexible_database_servers(servers, metrics_client, engine, lookbac
     return findings
 
 
+
+def find_idle_synapse_sql_pools(pools, metrics_client, lookback_days=30):
+    findings = []
+    for pool in pools:
+        resource_id = getattr(pool, "id", None)
+        name = getattr(pool, "name", None)
+        if not resource_id or not name:
+            continue
+        result = metrics_client.query_resource(
+            resource_id, ["ActiveQueries"],
+            timespan=timedelta(days=lookback_days),
+            granularity=timedelta(days=1), aggregations=["Total"])
+        values = [point.total for metric in (getattr(result, "metrics", None) or [])
+                  for series in (getattr(metric, "timeseries", None) or [])
+                  for point in (getattr(series, "data", None) or [])
+                  if getattr(point, "total", None) is not None]
+        if len(values) < lookback_days or any(float(value) != 0 for value in values):
+            continue
+        findings.append({
+            "finding_key": f"azure:idle-synapse-sql-pool:{resource_id}",
+            "provider": "azure", "resource_id": resource_id,
+            "resource_name": name, "resource_type": "SynapseSqlPool",
+            "reason": f"Azure Monitor reported no active queries for {lookback_days} days; review whether this dedicated SQL pool is still needed.",
+            "location": getattr(pool, "location", None),
+            "estimated_monthly_savings": None,
+            "evidence": {"lookback_days": lookback_days,
+                         "metric": "ActiveQueries", "active_queries": 0,
+                         "datapoints": len(values)},
+        })
+    return findings
+
+
 def find_empty_blob_containers(accounts, blob_service_factory):
     findings=[]
     for account in accounts:
@@ -907,6 +939,14 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             days=max(1,int(os.getenv("DATABASE_INACTIVITY_DAYS","30")))
             return find_idle_cosmos_accounts(cosmos_client.database_accounts.list(),metrics_client,days)
         _collect(findings,errors,"Azure Cosmos DB request-unit metrics",query_idle_cosmos_accounts)
+    if resource_client is not None and metrics_client is not None:
+        def query_idle_synapse_sql_pools():
+            days = max(1, int(os.getenv("DATABASE_INACTIVITY_DAYS", "30")))
+            pools = resource_client.resources.list(
+                filter="resourceType eq 'Microsoft.Synapse/workspaces/sqlPools'")
+            return find_idle_synapse_sql_pools(pools, metrics_client, days)
+        _collect(findings, errors, "Azure Synapse SQL pool activity metrics",
+                 query_idle_synapse_sql_pools)
     if os.getenv("AZURE_KEYVAULT_AUDIT_LOGS_CONFIRMED", "").lower() == "true" and os.getenv("AZURE_KEYVAULT_LOG_WORKSPACE_ID") and resource_client is not None and credential is not None:
         def query_unused_key_vault_secrets():
             from azure.monitor.query import LogsQueryClient
