@@ -638,6 +638,43 @@ def find_cost_recommendations(recommendations: Iterable[Any]) -> list[dict[str, 
     return findings
 
 
+def configured_reservation_billing_scopes():
+    raw = os.getenv("AZURE_RESERVATION_BILLING_SCOPES", "").strip()
+    if not raw:
+        raw = os.getenv("AZURE_RESERVATION_BILLING_SCOPE", "").strip()
+    return list(dict.fromkeys(scope.strip() for scope in raw.split(";") if scope.strip()))
+
+
+def query_savings_plan_utilization(benefit_summaries, billing_scope):
+    match = re.fullmatch(
+        r"/?providers/Microsoft\.Billing/billingAccounts/([A-Za-z0-9:-]+)(?:/billingProfiles/([A-Za-z0-9_-]+))?",
+        billing_scope)
+    if not match:
+        raise ValueError("AZURE_RESERVATION_BILLING_SCOPES entries must be Microsoft.Billing account or billing profile scopes.")
+    today = datetime.now(timezone.utc).date()
+    end = today - timedelta(days=1)
+    start = end - timedelta(days=6)
+    date_filter = f"properties/usageDate ge {start.isoformat()} AND properties/usageDate le {end.isoformat()}"
+    if match.group(2):
+        values = benefit_summaries.list_by_billing_profile_id(
+            match.group(1), match.group(2), grain_parameter="Daily", filter=date_filter)
+    else:
+        values = benefit_summaries.list_by_billing_account_id(
+            match.group(1), grain_parameter="Daily", filter=date_filter)
+    return find_savings_plan_utilization(values, billing_scope, start.isoformat(), end.isoformat())
+
+
+def query_reservation_utilization(summaries, billing_scope):
+    if not re.fullmatch(r"/?providers/Microsoft\.Billing/billingAccounts/[A-Za-z0-9:-]+(?:/billingProfiles/[A-Za-z0-9_-]+)?", billing_scope):
+        raise ValueError("AZURE_RESERVATION_BILLING_SCOPES entries must be Microsoft.Billing account or billing profile scopes.")
+    today = datetime.now(timezone.utc).date()
+    end = today - timedelta(days=1)
+    start = end - timedelta(days=6)
+    date_filter = f"properties/usageDate ge {start.isoformat()} AND properties/usageDate le {end.isoformat()}"
+    values = summaries.list(resource_scope=billing_scope, grain="daily", filter=date_filter)
+    return find_reservation_utilization(values, billing_scope, start.isoformat(), end.isoformat())
+
+
 def run_scan(subscription_id: str | None = None, *, credential: Any = None, compute_client: Any = None,
              network_client: Any = None, advisor_client: Any = None, web_client: Any = None,
              consumption_client: Any = None, cost_client: Any = None, metrics_client: Any = None, storage_management_client: Any = None, servicebus_client: Any = None, eventgrid_client: Any = None, sql_client: Any = None, cosmos_client: Any = None, postgresql_client: Any = None, mysql_client: Any = None, redis_client: Any = None, redis_enterprise_client: Any = None, resource_client: Any = None, logs_query_client: Any = None) -> list[dict[str, Any]]:
@@ -702,6 +739,7 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             cost_client = CostManagementClient(credential)
     errors = []
     findings = []
+    reservation_billing_scopes = configured_reservation_billing_scopes()
     if cost_client is not None:
         def query_service_costs():
             from azure.mgmt.costmanagement.models import QueryAggregation, QueryDataset, QueryDefinition, QueryGrouping
@@ -741,30 +779,14 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
             result = cost_client.query.usage(scope=f"/subscriptions/{subscription_id}", parameters=query)
             return find_cost_anomalies(result, subscription_id)
         _collect(findings, errors, "Azure cost anomalies", query_cost_anomalies)
-        billing_scope = os.getenv("AZURE_RESERVATION_BILLING_SCOPE", "").strip()
         benefit_summaries = getattr(cost_client, "benefit_utilization_summaries", None)
-        if billing_scope and benefit_summaries is not None:
-            def query_savings_plan_utilization():
-                match = re.fullmatch(
-                    r"/?providers/Microsoft\.Billing/billingAccounts/([A-Za-z0-9:-]+)(?:/billingProfiles/([A-Za-z0-9_-]+))?",
-                    billing_scope)
-                if not match:
-                    raise ValueError("AZURE_RESERVATION_BILLING_SCOPE must be a Microsoft.Billing account or billing profile scope.")
-                today = datetime.now(timezone.utc).date()
-                end = today - timedelta(days=1)
-                start = end - timedelta(days=6)
-                date_filter = f"properties/usageDate ge {start.isoformat()} AND properties/usageDate le {end.isoformat()}"
-                if match.group(2):
-                    values = benefit_summaries.list_by_billing_profile_id(
-                        match.group(1), match.group(2), grain_parameter="Daily", filter=date_filter)
-                else:
-                    values = benefit_summaries.list_by_billing_account_id(
-                        match.group(1), grain_parameter="Daily", filter=date_filter)
-                return find_savings_plan_utilization(values, billing_scope, start.isoformat(), end.isoformat())
-            _collect(findings, errors, "Azure Savings Plan utilization", query_savings_plan_utilization)
+        if benefit_summaries is not None:
+            for billing_scope in reservation_billing_scopes:
+                _collect(findings, errors, f"Azure Savings Plan utilization ({billing_scope})",
+                         lambda billing_scope=billing_scope: query_savings_plan_utilization(benefit_summaries, billing_scope))
         recommendations = getattr(cost_client, "benefit_recommendations", None)
         recommendation_scope = (os.getenv("AZURE_BENEFIT_RECOMMENDATION_SCOPE", "").strip()
-                                or os.getenv("AZURE_RESERVATION_BILLING_SCOPE", "").strip())
+                                or (reservation_billing_scopes[0] if reservation_billing_scopes else ""))
         if recommendation_scope and recommendations is not None:
             def query_savings_plan_recommendations(term, scope_mode):
                 scope = recommendation_scope.lstrip("/")
@@ -930,18 +952,10 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
                  lambda: find_cost_recommendations(advisor_client.recommendations.list(filter="Category eq 'Cost'")))
     if consumption_client is not None:
         summaries = getattr(consumption_client, "reservations_summaries", None)
-        billing_scope = os.getenv("AZURE_RESERVATION_BILLING_SCOPE", "").strip()
-        if summaries is not None and billing_scope:
-            def query_reservation_utilization():
-                if not re.fullmatch(r"/?providers/Microsoft\.Billing/billingAccounts/[A-Za-z0-9:-]+(?:/billingProfiles/[A-Za-z0-9_-]+)?", billing_scope):
-                    raise ValueError("AZURE_RESERVATION_BILLING_SCOPE must be a Microsoft.Billing account or billing profile scope.")
-                today = datetime.now(timezone.utc).date()
-                end = today - timedelta(days=1)
-                start = end - timedelta(days=6)
-                date_filter = f"properties/usageDate ge {start.isoformat()} AND properties/usageDate le {end.isoformat()}"
-                values = summaries.list(resource_scope=billing_scope, grain="daily", filter=date_filter)
-                return find_reservation_utilization(values, billing_scope, start.isoformat(), end.isoformat())
-            _collect(findings, errors, "Azure reservation utilization", query_reservation_utilization)
+        if summaries is not None:
+            for billing_scope in reservation_billing_scopes:
+                _collect(findings, errors, f"Azure reservation utilization ({billing_scope})",
+                         lambda billing_scope=billing_scope: query_reservation_utilization(summaries, billing_scope))
         _collect(findings, errors, "Azure reservation recommendations",
                  lambda: find_reservation_recommendations(consumption_client.reservation_recommendations.list(
                      resource_scope=f"subscriptions/{subscription_id}",

@@ -347,6 +347,36 @@ def test_run_scans_runs_each_subscription_once(monkeypatch):
     assert len(results) == 2
 
 
+def test_configured_reservation_billing_scopes_supports_multiple_and_legacy(monkeypatch):
+    monkeypatch.setenv("AZURE_RESERVATION_BILLING_SCOPES", "scope-a; scope-b;scope-a")
+    monkeypatch.setenv("AZURE_RESERVATION_BILLING_SCOPE", "legacy-scope")
+    assert scanner.configured_reservation_billing_scopes() == ["scope-a", "scope-b"]
+    monkeypatch.delenv("AZURE_RESERVATION_BILLING_SCOPES")
+    assert scanner.configured_reservation_billing_scopes() == ["legacy-scope"]
+
+
+def test_run_scan_reports_reservation_utilization_for_multiple_billing_scopes(monkeypatch):
+    monkeypatch.setenv("AZURE_RESERVATION_BILLING_SCOPES",
+        "providers/Microsoft.Billing/billingAccounts/ABC;providers/Microsoft.Billing/billingAccounts/XYZ")
+    calls = []
+    summary = SimpleNamespace(properties=SimpleNamespace(reservation_id="reservation-1",
+        avg_utilization_percentage=75, reserved_hours=168, used_hours=126))
+    consumption = SimpleNamespace(
+        reservations_summaries=SimpleNamespace(list=lambda **kwargs: calls.append(kwargs) or [summary]),
+        reservation_recommendations=SimpleNamespace(list=lambda **kwargs: []))
+    results = run_scan("sub-123", compute_client=SimpleNamespace(disks=SimpleNamespace(list=lambda: [])),
+        network_client=SimpleNamespace(public_ip_addresses=SimpleNamespace(list_all=lambda: [])),
+        consumption_client=consumption)
+    utilization = [item for item in results if item["resource_type"] == "CommitmentUtilization"]
+    assert len(calls) == 2
+    assert {call["resource_scope"] for call in calls} == {
+        "providers/Microsoft.Billing/billingAccounts/ABC",
+        "providers/Microsoft.Billing/billingAccounts/XYZ"}
+    assert {item["scope"]["billing_scope"] for item in utilization} == {
+        "/providers/Microsoft.Billing/billingAccounts/ABC",
+        "/providers/Microsoft.Billing/billingAccounts/XYZ"}
+
+
 def test_run_scans_deduplicates_shared_billing_scope_findings(monkeypatch):
     shared = {"finding_key": "azure:commitment-utilization:billing-account:reservation:date",
               "scope": {"billing_scope": "billing-account"}}
