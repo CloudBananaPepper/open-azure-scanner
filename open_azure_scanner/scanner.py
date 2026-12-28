@@ -419,6 +419,20 @@ def find_inactive_function_apps(apps, metrics_client, lookback_days=30):
     return out
 
 
+
+def cost_forecast_period(today=None, horizon_days=None):
+    today = today or datetime.now(timezone.utc).date()
+    start = today.replace(day=1)
+    if horizon_days is None:
+        end = today.replace(day=28) + timedelta(days=4)
+        end = end.replace(day=1) - timedelta(days=1)
+    else:
+        horizon_days = int(horizon_days)
+        if not 1 <= horizon_days <= 365:
+            raise ValueError("COST_FORECAST_HORIZON_DAYS must be between 1 and 365.")
+        end = today + timedelta(days=horizon_days)
+    return start, end
+
 def find_cost_forecasts(result: Any, subscription_id: str, start_date: str, end_date: str) -> list[dict[str, Any]]:
     columns = getattr(result, "columns", None) or []
     names = [getattr(column, "name", None) if not isinstance(column, dict) else column.get("name") for column in columns]
@@ -437,10 +451,10 @@ def find_cost_forecasts(result: Any, subscription_id: str, start_date: str, end_
         resource_id = f"subscriptions/{subscription_id}/forecast/{start_date}"
         findings.append({"finding_key": f"azure:cost-forecast:{subscription_id}:{start_date}:{currency}",
             "provider": "azure", "resource_id": resource_id, "resource_name": "Azure subscription forecast",
-            "resource_type": "CostForecast", "reason": "Azure Cost Management forecast through the current month end.",
+            "resource_type": "CostForecast", "reason": "Azure Cost Management forecast through the configured forecast period end.",
             "location": None, "estimated_monthly_savings": None,
             "evidence": {"actual_cost_to_date": round(amounts["actual"], 2),
-                "forecast_cost": round(amounts["forecast"], 2), "projected_month_total": round(amounts["total"], 2),
+                "forecast_cost": round(amounts["forecast"], 2), "projected_month_total": round(amounts["total"], 2), "projected_period_total": round(amounts["total"], 2),
                 "currency": currency, "period_start": start_date, "period_end": end_date,
                 "source": "Azure Cost Management Forecast API",
                 "forecast_basis": "azure_cost_management_forecast_api"}})
@@ -816,9 +830,8 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
         def query_monthly_forecast():
             from azure.mgmt.costmanagement.models import ForecastAggregation, ForecastDataset, ForecastDefinition, ForecastTimePeriod
             now = datetime.now(timezone.utc).date()
-            start = now.replace(day=1)
-            end = now.replace(day=28) + timedelta(days=4)
-            end = end.replace(day=1) - timedelta(days=1)
+            configured_horizon = os.getenv("COST_FORECAST_HORIZON_DAYS", "").strip()
+            start, end = cost_forecast_period(now, int(configured_horizon) if configured_horizon else None)
             start_text = start.isoformat() + "T00:00:00Z"
             end_text = end.isoformat() + "T23:59:59Z"
             definition = ForecastDefinition(type="Usage", timeframe="Custom",

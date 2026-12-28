@@ -4,7 +4,7 @@ from datetime import datetime, timedelta, timezone
 from open_azure_scanner import scanner, cli
 from open_azure_scanner.scanner import (find_orphaned_snapshots, find_stale_snapshots,
     find_unassigned_public_ips, find_unattached_disks, find_unattached_network_interfaces,
-    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_sql_managed_instances, find_idle_flexible_database_servers, find_idle_synapse_sql_pools, find_idle_network_resources, find_idle_redis_caches, find_idle_managed_redis_clusters, find_idle_cosmos_accounts, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
+    find_unassociated_network_security_groups, find_empty_paid_app_service_plans, find_reservation_recommendations, find_savings_plan_recommendations, find_budgets, find_service_costs, find_cost_forecasts, cost_forecast_period, find_cost_anomalies, find_cost_recommendations, find_inactive_function_apps, find_empty_blob_containers, find_idle_servicebus_entities, find_idle_eventgrid_topics, find_idle_sql_databases, find_idle_sql_managed_instances, find_idle_flexible_database_servers, find_idle_synapse_sql_pools, find_idle_network_resources, find_idle_redis_caches, find_idle_managed_redis_clusters, find_idle_cosmos_accounts, find_inactive_log_workspaces, find_low_cpu_virtual_machines, find_unused_key_vault_secrets, run_scan)
 
 
 def test_find_unattached_managed_disks_only():
@@ -110,6 +110,16 @@ def test_find_service_costs_reads_service_currency_and_cost_columns():
 
 
 
+
+def test_cost_forecast_period_defaults_to_month_end_and_accepts_horizon():
+    today = datetime(2026, 12, 11).date()
+    assert cost_forecast_period(today) == (today.replace(day=1), today.replace(day=31))
+    assert cost_forecast_period(today, 30) == (today.replace(day=1), datetime(2027, 1, 10).date())
+    with pytest.raises(ValueError):
+        cost_forecast_period(today, 0)
+    with pytest.raises(ValueError):
+        cost_forecast_period(today, 366)
+
 def test_find_cost_forecasts_splits_actual_and_forecast_costs():
     result = SimpleNamespace(columns=[SimpleNamespace(name="PreTaxCost"), SimpleNamespace(name="UsageDate"),
         SimpleNamespace(name="CostStatus"), SimpleNamespace(name="Currency")],
@@ -119,6 +129,7 @@ def test_find_cost_forecasts_splits_actual_and_forecast_costs():
     assert finding["evidence"]["actual_cost_to_date"] == 40
     assert finding["evidence"]["forecast_cost"] == 60
     assert finding["evidence"]["projected_month_total"] == 100
+    assert finding["evidence"]["projected_period_total"] == 100
     assert finding["evidence"]["period_start"] == "2026-12-01"
     assert finding["evidence"]["period_end"] == "2026-12-31"
     assert finding["evidence"]["forecast_basis"] == "azure_cost_management_forecast_api"
