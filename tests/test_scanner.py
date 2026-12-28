@@ -292,6 +292,7 @@ def test_run_scan_includes_advisor_recommendations(monkeypatch):
     assert "usageDate ge" in utilization_query["filter"]
     utilization = next(item for item in findings if item["resource_type"] == "CommitmentUtilization")
     assert utilization["evidence"]["average_utilization_percent"] == 75
+    assert utilization["scope"] == {"billing_scope": "/providers/Microsoft.Billing/billingAccounts/ABC"}
     assert any(item["resource_type"] == "ReservationRecommendation" for item in findings)
     assert budget_query["scope"] == "subscriptions/sub-123"
     assert any(item["resource_type"] == "CostBudget" for item in findings)
@@ -344,6 +345,15 @@ def test_run_scans_runs_each_subscription_once(monkeypatch):
     results = scanner.run_scans("sub-a, sub-b,sub-a")
     assert scanned == ["sub-a", "sub-b"]
     assert len(results) == 2
+
+
+def test_run_scans_deduplicates_shared_billing_scope_findings(monkeypatch):
+    shared = {"finding_key": "azure:commitment-utilization:billing-account:reservation:date",
+              "scope": {"billing_scope": "billing-account"}}
+    monkeypatch.setattr(scanner, "run_scan", lambda _scope: [shared.copy()])
+    results = scanner.run_scans("sub-a,sub-b")
+    assert len(results) == 1
+    assert results[0]["scope"] == {"billing_scope": "billing-account"}
 
 
 def test_inactive_function_app_requires_returned_zero_metrics():

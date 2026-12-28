@@ -490,7 +490,7 @@ def find_budgets(budgets: Iterable[Any]) -> list[dict[str, Any]]:
     return findings
 
 
-def find_reservation_utilization(summaries, subscription_id, period_start, period_end):
+def find_reservation_utilization(summaries, billing_scope, period_start, period_end):
     groups = {}
     for summary in summaries:
         props = getattr(summary, "properties", None) or summary
@@ -511,7 +511,7 @@ def find_reservation_utilization(summaries, subscription_id, period_start, perio
     findings = []
     for rid, group in groups.items():
         avg = sum(group["values"]) / len(group["values"])
-        findings.append({"finding_key": f"azure:commitment-utilization:{subscription_id}:{rid}:{period_end}",
+        findings.append({"finding_key": f"azure:commitment-utilization:{billing_scope}:{rid}:{period_end}",
             "provider": "azure", "resource_id": str(rid), "resource_name": str(group["sku"]),
             "resource_type": "CommitmentUtilization",
             "reason": f"Reservation utilization averaged {avg:.1f}% over the reported daily summaries.",
@@ -520,11 +520,12 @@ def find_reservation_utilization(summaries, subscription_id, period_start, perio
                 "average_utilization_percent": round(avg, 2), "minimum_daily_utilization_percent": round(min(group["values"]), 2),
                 "maximum_daily_utilization_percent": round(max(group["values"]), 2),
                 "used_hours": round(group["used"], 2), "reserved_hours": round(group["reserved"], 2),
-                "period_start": period_start, "period_end": period_end}})
+                "period_start": period_start, "period_end": period_end},
+            "scope": {"billing_scope": "/" + billing_scope.lstrip("/")}})
     return findings
 
 
-def find_savings_plan_utilization(summaries, subscription_id, period_start, period_end):
+def find_savings_plan_utilization(summaries, billing_scope, period_start, period_end):
     findings = []
     for summary in summaries:
         props = getattr(summary, "properties", None) or summary
@@ -535,7 +536,7 @@ def find_savings_plan_utilization(summaries, subscription_id, period_start, peri
             avg = get("utilization_percentage")
         if avg is None:
             continue
-        findings.append({"finding_key": f"azure:savings-plan-utilization:{subscription_id}:{benefit_id}:{period_end}",
+        findings.append({"finding_key": f"azure:savings-plan-utilization:{billing_scope}:{benefit_id}:{period_end}",
             "provider": "azure", "resource_id": str(benefit_id),
             "resource_name": str(get("arm_sku_name") or "Azure Savings Plan"),
             "resource_type": "CommitmentUtilization",
@@ -545,7 +546,8 @@ def find_savings_plan_utilization(summaries, subscription_id, period_start, peri
                 "average_utilization_percent": round(float(avg), 2),
                 "minimum_daily_utilization_percent": round(float(get("min_utilization_percentage") or avg), 2),
                 "maximum_daily_utilization_percent": round(float(get("max_utilization_percentage") or avg), 2),
-                "arm_sku_name": get("arm_sku_name"), "period_start": period_start, "period_end": period_end}})
+                "arm_sku_name": get("arm_sku_name"), "period_start": period_start, "period_end": period_end},
+            "scope": {"billing_scope": "/" + billing_scope.lstrip("/")}})
     return findings
 
 
@@ -758,7 +760,7 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
                 else:
                     values = benefit_summaries.list_by_billing_account_id(
                         match.group(1), grain_parameter="Daily", filter=date_filter)
-                return find_savings_plan_utilization(values, subscription_id, start.isoformat(), end.isoformat())
+                return find_savings_plan_utilization(values, billing_scope, start.isoformat(), end.isoformat())
             _collect(findings, errors, "Azure Savings Plan utilization", query_savings_plan_utilization)
         recommendations = getattr(cost_client, "benefit_recommendations", None)
         recommendation_scope = (os.getenv("AZURE_BENEFIT_RECOMMENDATION_SCOPE", "").strip()
@@ -938,7 +940,7 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
                 start = end - timedelta(days=6)
                 date_filter = f"properties/usageDate ge {start.isoformat()} AND properties/usageDate le {end.isoformat()}"
                 values = summaries.list(resource_scope=billing_scope, grain="daily", filter=date_filter)
-                return find_reservation_utilization(values, subscription_id, start.isoformat(), end.isoformat())
+                return find_reservation_utilization(values, billing_scope, start.isoformat(), end.isoformat())
             _collect(findings, errors, "Azure reservation utilization", query_reservation_utilization)
         _collect(findings, errors, "Azure reservation recommendations",
                  lambda: find_reservation_recommendations(consumption_client.reservation_recommendations.list(
@@ -950,7 +952,7 @@ def run_scan(subscription_id: str | None = None, *, credential: Any = None, comp
     scanned_at = datetime.now(timezone.utc).isoformat()
     for finding in findings:
         finding["scanned_at"] = scanned_at
-        finding["scope"] = {"subscription_id": subscription_id}
+        finding.setdefault("scope", {"subscription_id": subscription_id})
     return ScanFindings(findings, errors=errors)
 
 
@@ -970,4 +972,13 @@ def run_scans(subscription_ids: str | None = None) -> list[dict[str, Any]]:
             continue
         findings.extend(result)
         errors.extend(f"{subscription_id}: {error}" for error in getattr(result, "errors", []))
-    return ScanFindings(findings, errors=errors)
+    unique_findings = []
+    seen = set()
+    for finding in findings:
+        key = finding.get("finding_key")
+        if key and key in seen:
+            continue
+        if key:
+            seen.add(key)
+        unique_findings.append(finding)
+    return ScanFindings(unique_findings, errors=errors)
