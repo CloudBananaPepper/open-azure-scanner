@@ -119,6 +119,9 @@ def test_find_cost_forecasts_splits_actual_and_forecast_costs():
     assert finding["evidence"]["actual_cost_to_date"] == 40
     assert finding["evidence"]["forecast_cost"] == 60
     assert finding["evidence"]["projected_month_total"] == 100
+    assert finding["evidence"]["period_start"] == "2026-12-01"
+    assert finding["evidence"]["period_end"] == "2026-12-31"
+    assert finding["evidence"]["forecast_basis"] == "azure_cost_management_forecast_api"
 
 def test_find_cost_anomalies_compares_yesterday_to_prior_same_weekdays():
     days = ["2026-12-14", "2026-12-07", "2026-11-30", "2026-11-23"]

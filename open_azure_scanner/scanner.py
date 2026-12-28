@@ -442,7 +442,8 @@ def find_cost_forecasts(result: Any, subscription_id: str, start_date: str, end_
             "evidence": {"actual_cost_to_date": round(amounts["actual"], 2),
                 "forecast_cost": round(amounts["forecast"], 2), "projected_month_total": round(amounts["total"], 2),
                 "currency": currency, "period_start": start_date, "period_end": end_date,
-                "source": "Azure Cost Management Forecast API"}})
+                "source": "Azure Cost Management Forecast API",
+                "forecast_basis": "azure_cost_management_forecast_api"}})
     return findings
 
 
