@@ -133,6 +133,16 @@ def test_find_cost_forecasts_splits_actual_and_forecast_costs():
     assert finding["evidence"]["period_start"] == "2026-12-01"
     assert finding["evidence"]["period_end"] == "2026-12-31"
     assert finding["evidence"]["forecast_basis"] == "azure_cost_management_forecast_api"
+    extended = SimpleNamespace(columns=result.columns,
+        rows=[[40, "2026-12-01", "Actual", "USD"], [60, "2026-12-31", "Forecast", "USD"],
+              [20, "2027-01-05", "Forecast", "USD"]])
+    extended_finding = find_cost_forecasts(extended, "sub-1", "2026-12-01", "2027-01-10")[0]
+    assert extended_finding["evidence"]["projected_month_total"] == 100
+    assert extended_finding["evidence"]["projected_period_total"] == 120
+    short = SimpleNamespace(columns=result.columns, rows=[[40, "2026-12-01", "Actual", "USD"],
+                                                      [20, "2026-12-20", "Forecast", "USD"]])
+    short_finding = find_cost_forecasts(short, "sub-1", "2026-12-01", "2026-12-20")[0]
+    assert short_finding["evidence"]["projected_month_total"] is None
 
 def test_find_cost_anomalies_compares_yesterday_to_prior_same_weekdays():
     days = ["2026-12-14", "2026-12-07", "2026-11-30", "2026-11-23"]

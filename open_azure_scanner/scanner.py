@@ -438,23 +438,39 @@ def find_cost_forecasts(result: Any, subscription_id: str, start_date: str, end_
     names = [getattr(column, "name", None) if not isinstance(column, dict) else column.get("name") for column in columns]
     indexes = {name: index for index, name in enumerate(names) if name}
     values = {}
+    month_end = (datetime.fromisoformat(start_date).date().replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
     for row in getattr(result, "rows", None) or []:
         cost = float(row[indexes.get("PreTaxCost", 0)] or 0)
         status = str(row[indexes.get("CostStatus", 2)] or "Forecast").casefold()
         currency_index = indexes.get("Currency")
         currency = row[currency_index] if currency_index is not None and currency_index < len(row) else "unknown"
-        bucket = values.setdefault(currency, {"forecast": 0.0, "actual": 0.0, "total": 0.0})
+        bucket = values.setdefault(currency, {"forecast": 0.0, "actual": 0.0, "total": 0.0, "month_total": 0.0, "month_dates_complete": True})
         bucket["total"] += cost
         bucket["forecast" if status == "forecast" else "actual"] += cost
+        date_index = indexes.get("UsageDate")
+        if date_index is None or date_index >= len(row) or row[date_index] is None:
+            bucket["month_dates_complete"] = False
+        else:
+            raw_date = str(row[date_index])
+            usage_date = (datetime.strptime(raw_date[:8], "%Y%m%d") if raw_date[:8].isdigit()
+                          else datetime.fromisoformat(raw_date[:10])).date()
+            if usage_date <= month_end:
+                bucket["month_total"] += cost
     findings = []
     for currency, amounts in values.items():
         resource_id = f"subscriptions/{subscription_id}/forecast/{start_date}"
+        month_total = None
+        if end_date >= month_end.isoformat():
+            if amounts["month_dates_complete"]:
+                month_total = round(amounts["month_total"], 2)
+            elif end_date == month_end.isoformat():
+                month_total = round(amounts["total"], 2)
         findings.append({"finding_key": f"azure:cost-forecast:{subscription_id}:{start_date}:{currency}",
             "provider": "azure", "resource_id": resource_id, "resource_name": "Azure subscription forecast",
             "resource_type": "CostForecast", "reason": "Azure Cost Management forecast through the configured forecast period end.",
             "location": None, "estimated_monthly_savings": None,
             "evidence": {"actual_cost_to_date": round(amounts["actual"], 2),
-                "forecast_cost": round(amounts["forecast"], 2), "projected_month_total": round(amounts["total"], 2), "projected_period_total": round(amounts["total"], 2),
+                "forecast_cost": round(amounts["forecast"], 2), "projected_month_total": month_total, "projected_period_total": round(amounts["total"], 2),
                 "currency": currency, "period_start": start_date, "period_end": end_date,
                 "source": "Azure Cost Management Forecast API",
                 "forecast_basis": "azure_cost_management_forecast_api"}})
