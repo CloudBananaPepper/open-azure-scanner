@@ -9,10 +9,30 @@ description = "Read-only Azure resource waste checks using the Azure SDK for Pyt
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"
+authors = [
+    {name = "acmebeans", email = "luge-sud-0q@icloud.com"},
+]
+keywords = ["azure", "cost-optimization", "cloud", "scanner", "waste-detection"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Systems Administration",
+]
 dependencies = ["azure-identity>=1.17.0", "azure-mgmt-advisor>=9.0.0", "azure-mgmt-compute>=34.0.0", "azure-mgmt-network>=29.0.0", "azure-mgmt-web>=7.0.0", "azure-mgmt-consumption>=11.1.0", "azure-mgmt-costmanagement>=4.0.0", "azure-monitor-query>=1.3.0", "azure-mgmt-storage>=23.0.0", "azure-storage-blob>=12.23.0", "azure-mgmt-servicebus>=8.2.0", "azure-mgmt-eventgrid>=10.3.0", "azure-mgmt-sql>=3.0.1", "azure-mgmt-postgresqlflexibleservers>=3.0.0", "azure-mgmt-mysqlflexibleservers>=1.0.0", "azure-mgmt-cosmosdb>=10.1.0", "azure-mgmt-redis>=14.0.0", "azure-mgmt-redisenterprise>=4.0.0", "azure-mgmt-resource>=24.0.0", "azure-keyvault-secrets>=4.12.0"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]
+
+[project.urls]
+Homepage = "https://github.com/CloudBananaPepper/open-azure-scanner"
+Issues = "https://github.com/CloudBananaPepper/open-azure-scanner/issues"
 
 [project.scripts]
 open-azure-scanner = "open_azure_scanner.cli:main"
